@@ -15,6 +15,9 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileText,
+  Filter,
+  Layers,
   Lock,
   LogOut,
   Pencil,
@@ -24,6 +27,7 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +39,7 @@ import {
 import {
   EmployeeScheduleRecord,
   ParsedMonthBlock,
+  ParsedSheetResult,
   SCHEDULE_CODE_CYCLE,
   SCHEDULE_DAY_META,
   ScheduleDayCode,
@@ -60,8 +65,12 @@ import {
   rebuildMonthBlockForYear,
   sanitizeField,
 } from '../utils/scheduleSpreadsheet';
+import { exportScheduleToPdf } from '../utils/schedulePdfExport';
+import { AdminScheduleDashboard } from './AdminScheduleDashboard';
 
 const WEEKDAY_LETTERS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
+const TEAM_FILTER_ALL = '__ALL__';
+const TEAM_FILTER_NONE = '__NONE__';
 
 interface SupervisorSchedulePanelProps {
   year: number;
@@ -105,16 +114,23 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [savingAdmin, setSavingAdmin] = useState(false);
   const [removingAdminUid, setRemovingAdminUid] = useState<string | null>(null);
 
-  // Import state (supports multiple months detected from the spreadsheet)
+  // Import state (supports multiple sheets and multiple months detected from the spreadsheet)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [importFileName, setImportFileName] = useState<string>('');
+  const [parsedSheets, setParsedSheets] = useState<ParsedSheetResult[] | null>(null);
+  const [selectedSheetIndexes, setSelectedSheetIndexes] = useState<number[]>([]);
+  const [isSelectingSheets, setIsSelectingSheets] = useState<boolean>(false);
   const [parsedMonths, setParsedMonths] = useState<ParsedMonthBlock[] | null>(null);
+  const [blockGroupInputs, setBlockGroupInputs] = useState<Record<string, string>>({});
   const [selectedImportIndexes, setSelectedImportIndexes] = useState<number[]>([]);
   const [activePreviewIdx, setActivePreviewIdx] = useState<number>(0);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
   const [publishingImport, setPublishingImport] = useState(false);
+
+  // Admin-only team filter state
+  const [teamFilter, setTeamFilter] = useState<string>(TEAM_FILTER_ALL);
 
   // Manual add form state
   const [newName, setNewName] = useState('');
@@ -140,6 +156,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   // Feedback toast/banner
   const [feedback, setFeedback] = useState<{
@@ -195,12 +212,75 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     return unsub;
   }, [isMainAdmin]);
 
-  // Reset pending manual edits when changing month (keep active spreadsheet preview intact)
+  // Reset pending manual edits and team filter when changing month (keep active spreadsheet preview intact)
   useEffect(() => {
     setDraftDaysMap({});
     setConfirmDeleteId(null);
     setEditingEmployee(null);
+    setTeamFilter(TEAM_FILTER_ALL);
   }, [monthKey]);
+
+  const { teamOptions, unassignedCount, knownGroupNames } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unassigned = 0;
+
+    for (const item of schedules) {
+      const group = item.department.trim();
+      if (!group) {
+        unassigned++;
+      } else {
+        counts.set(group, (counts.get(group) ?? 0) + 1);
+      }
+    }
+
+    const options = Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+    const allNames = new Set<string>(options.map((o) => o.name));
+    if (parsedMonths) {
+      for (const block of parsedMonths) {
+        for (const row of block.rows) {
+          const g = row.department.trim();
+          if (g) allNames.add(g);
+        }
+      }
+    }
+
+    return {
+      teamOptions: options,
+      unassignedCount: unassigned,
+      knownGroupNames: Array.from(allNames).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    };
+  }, [schedules, parsedMonths]);
+
+  // Reset team filter automatically if the currently filtered team no longer has rows
+  useEffect(() => {
+    if (teamFilter === TEAM_FILTER_ALL) return;
+    if (teamFilter === TEAM_FILTER_NONE) {
+      if (unassignedCount === 0) setTeamFilter(TEAM_FILTER_ALL);
+      return;
+    }
+    const stillExists = teamOptions.some((t) => t.name === teamFilter);
+    if (!stillExists) {
+      setTeamFilter(TEAM_FILTER_ALL);
+    }
+  }, [teamFilter, teamOptions, unassignedCount]);
+
+  const filteredSchedules = useMemo(() => {
+    if (teamFilter === TEAM_FILTER_ALL) return schedules;
+    if (teamFilter === TEAM_FILTER_NONE) {
+      return schedules.filter((item) => !item.department.trim());
+    }
+    return schedules.filter((item) => item.department.trim() === teamFilter);
+  }, [schedules, teamFilter]);
+
+  const activeTeamFilterLabel =
+    teamFilter === TEAM_FILTER_ALL
+      ? undefined
+      : teamFilter === TEAM_FILTER_NONE
+        ? 'Sem equipe'
+        : teamFilter;
 
   const existingIdsSet = useMemo(
     () => new Set(schedules.map((item) => item.id)),
@@ -334,12 +414,27 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     }
   };
 
+  const buildInitialBlockGroupInputs = (blocks: ParsedMonthBlock[]): Record<string, string> => {
+    const map: Record<string, string> = {};
+    for (const block of blocks) {
+      const distinctDepts = Array.from(
+        new Set(block.rows.map((r) => r.department.trim()).filter(Boolean))
+      );
+      map[block.id] = distinctDepts.length === 1 ? distinctDepts[0] : '';
+    }
+    return map;
+  };
+
   const handleFileSelected = async (file: File | null) => {
     if (!file) return;
     setFeedback(null);
     setParseError(null);
     setParseWarnings([]);
+    setParsedSheets(null);
+    setSelectedSheetIndexes([]);
+    setIsSelectingSheets(false);
     setParsedMonths(null);
+    setBlockGroupInputs({});
     setSelectedImportIndexes([]);
     setActivePreviewIdx(0);
     setImportFileName(file.name);
@@ -351,10 +446,109 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       return;
     }
 
+    const validSheets = result.sheets.filter((s) => s.hasSchedule);
+    const nonInstructionSheets = result.sheets.filter((s) => !s.isInstructionSheet);
+    setParsedSheets(result.sheets);
+    setSelectedSheetIndexes(validSheets.map((s) => s.sheetIndex));
+
+    if (validSheets.length > 1 || nonInstructionSheets.length > 1) {
+      setIsSelectingSheets(true);
+      setParsedMonths(null);
+      setBlockGroupInputs({});
+      setSelectedImportIndexes([]);
+      setParseWarnings([]);
+      return;
+    }
+
     setParsedMonths(result.months);
+    setBlockGroupInputs(buildInitialBlockGroupInputs(result.months));
     setSelectedImportIndexes(result.months.map((_, idx) => idx));
     setActivePreviewIdx(0);
     setParseWarnings(result.warnings);
+  };
+
+  const handleToggleSheet = (sheetIndex: number) => {
+    setSelectedSheetIndexes((prev) =>
+      prev.includes(sheetIndex)
+        ? prev.filter((item) => item !== sheetIndex)
+        : [...prev, sheetIndex]
+    );
+  };
+
+  const handleSelectAllValidSheets = () => {
+    if (!parsedSheets) return;
+    setSelectedSheetIndexes(
+      parsedSheets.filter((s) => s.hasSchedule).map((s) => s.sheetIndex)
+    );
+  };
+
+  const handleClearSelectedSheets = () => {
+    setSelectedSheetIndexes([]);
+  };
+
+  const handleConfirmSelectedSheets = () => {
+    if (!parsedSheets) return;
+    const chosenSheets = parsedSheets.filter(
+      (s) => s.hasSchedule && selectedSheetIndexes.includes(s.sheetIndex)
+    );
+    if (chosenSheets.length === 0) return;
+
+    const chosenMonths = chosenSheets.flatMap((s) => s.months);
+    const chosenWarnings = chosenSheets.flatMap((s) => s.warnings);
+
+    setParsedMonths(chosenMonths);
+    setBlockGroupInputs(buildInitialBlockGroupInputs(chosenMonths));
+    setSelectedImportIndexes(chosenMonths.map((_, idx) => idx));
+    setActivePreviewIdx(0);
+    setParseWarnings(chosenWarnings);
+    setIsSelectingSheets(false);
+  };
+
+  const handleBackToSheetSelection = () => {
+    setIsSelectingSheets(true);
+  };
+
+  const handleChangeBlockGroup = (blockIdx: number, rawGroup: string) => {
+    const targetBlock = parsedMonths?.[blockIdx];
+    if (!targetBlock) return;
+    const limited = rawGroup.slice(0, 60);
+    setBlockGroupInputs((prev) => ({ ...prev, [targetBlock.id]: limited }));
+    const cleaned = sanitizeField(limited, 60);
+    setParsedMonths((prev) => {
+      if (!prev) return prev;
+      return prev.map((block, i) =>
+        i === blockIdx
+          ? {
+              ...block,
+              rows: block.rows.map((row) => ({
+                ...row,
+                department: cleaned,
+              })),
+            }
+          : block
+      );
+    });
+  };
+
+  const handleApplyGroupToAllBlocks = (rawGroup: string) => {
+    if (!parsedMonths) return;
+    const limited = rawGroup.slice(0, 60);
+    const cleaned = sanitizeField(limited, 60);
+    const nextInputs: Record<string, string> = {};
+    for (const block of parsedMonths) {
+      nextInputs[block.id] = limited;
+    }
+    setBlockGroupInputs(nextInputs);
+    setParsedMonths((prev) => {
+      if (!prev) return prev;
+      return prev.map((block) => ({
+        ...block,
+        rows: block.rows.map((row) => ({
+          ...row,
+          department: cleaned,
+        })),
+      }));
+    });
   };
 
   const handleToggleImportMonth = (idx: number) => {
@@ -373,7 +567,11 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   };
 
   const handleCancelImport = () => {
+    setParsedSheets(null);
+    setSelectedSheetIndexes([]);
+    setIsSelectingSheets(false);
     setParsedMonths(null);
+    setBlockGroupInputs({});
     setSelectedImportIndexes([]);
     setActivePreviewIdx(0);
     setParseWarnings([]);
@@ -397,12 +595,16 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         blocksToPublish,
         user.uid
       );
-      const publishedLabels = blocksToPublish.map(
-        (b) => `${b.monthLabel}/${b.year}`
+      const publishedLabels = Array.from(
+        new Set(blocksToPublish.map((b) => `${b.monthLabel}/${b.year}`))
       );
+      const distinctSheets = new Set(blocksToPublish.map((b) => b.sheetName)).size;
+      const sheetSummary =
+        distinctSheets > 1 ? `${distinctSheets} abas · ` : '';
+
       setFeedback({
         type: 'success',
-        message: `Escala publicada para ${publishedLabels.join(', ')} (${monthCount} ${
+        message: `Escala publicada para ${publishedLabels.join(', ')} (${sheetSummary}${monthCount} ${
           monthCount === 1 ? 'mês' : 'meses'
         } · ${totalRecords} ${totalRecords === 1 ? 'registro' : 'registros'}).`,
       });
@@ -850,9 +1052,40 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
 
   const sessionIdentifier = formatSupervisorIdentifier(user.email);
 
+  const handleExportPdf = async () => {
+    const targetList = filteredSchedules;
+    if (targetList.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    setFeedback(null);
+    try {
+      await exportScheduleToPdf({
+        year,
+        monthZeroBased: month,
+        schedules: targetList,
+        draftDaysMap,
+        supervisorName: user.displayName || sessionIdentifier || undefined,
+        teamFilterLabel: activeTeamFilterLabel,
+      });
+    } catch (err) {
+      console.error('Erro ao exportar PDF:', err);
+      setFeedback({
+        type: 'error',
+        message: 'Não foi possível gerar o PDF da escala. Tente novamente.',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   // Authorized supervisor workspace
   return (
     <div className="space-y-6">
+      <datalist id="admin-team-groups-list">
+        {knownGroupNames.map((groupName) => (
+          <option key={groupName} value={groupName} />
+        ))}
+      </datalist>
+
       {/* Supervisor Session Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-white px-5 py-3.5">
         <div className="min-w-0">
@@ -867,15 +1100,26 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {schedules.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void downloadStandardExcelTemplate(year, month, schedules)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              <Download className="h-3.5 w-3.5 text-[#143B63]" />
-              Exportar escala atual (.xlsx)
-            </button>
+          {filteredSchedules.length > 0 && (
+            <>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportPdf()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#143B63]" />
+                {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadStandardExcelTemplate(year, month, filteredSchedules)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 text-[#143B63]" />
+                Exportar Excel (.xlsx)
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -915,6 +1159,18 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           </button>
         </div>
       )}
+
+      {/* Section 0: Admin Consolidated Dashboard */}
+      <AdminScheduleDashboard
+        year={year}
+        month={month}
+        monthTitle={monthTitle}
+        schedules={filteredSchedules}
+        draftDaysMap={draftDaysMap}
+        loadingSchedules={loadingSchedules}
+        teamFilterLabel={activeTeamFilterLabel}
+        onSelectEmployeePreview={onSelectEmployeePreview}
+      />
 
       {/* Section 1: Standard Spreadsheet & Automatic Import */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -961,6 +1217,11 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               <span className="h-2 w-2 rounded-xs bg-emerald-600" />
               <strong className="font-mono text-slate-900">DS / F</strong>
               <span>Folga</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-violet-600" />
+              <strong className="font-mono text-slate-900">BH</strong>
+              <span>Banco de Horas</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-xs bg-amber-500" />
@@ -1014,7 +1275,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               Arraste a planilha preenchida aqui ou selecione do computador
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Compatível com a planilha atual da empresa (ESCALA MENSAL com DS/FR e vários meses lado a lado) em .xlsx, .xls ou .csv
+              Compatível com a planilha da empresa (ESCALA MENSAL com DS/FR, vários meses lado a lado ou em múltiplas abas) em .xlsx, .xls ou .csv
             </p>
             <label
               htmlFor="schedule-spreadsheet-upload"
@@ -1036,15 +1297,151 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
             </div>
           )}
 
-          {/* Multi-Month Parsed Preview */}
-          {parsedMonths && parsedMonths.length > 0 && (() => {
+          {/* Multi-Sheet Selection Prompt */}
+          {isSelectingSheets && parsedSheets && parsedSheets.length > 0 && (() => {
+            const validSheets = parsedSheets.filter((s) => s.hasSchedule);
+            const selectedValidSheets = validSheets.filter((s) =>
+              selectedSheetIndexes.includes(s.sheetIndex)
+            );
+            const selectedCount = selectedValidSheets.length;
+
+            return (
+              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Layers className="h-4 w-4 text-[#143B63] shrink-0" />
+                      Abas detectadas em "{importFileName}"
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Encontramos {validSheets.length}{' '}
+                      {validSheets.length === 1 ? 'aba com escala' : 'abas com escalas'} (de{' '}
+                      {parsedSheets.length} abas no arquivo). Escolha quais deseja adicionar:
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCancelImport}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedCount === 0}
+                      onClick={handleConfirmSelectedSheets}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-50 transition-colors"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Continuar ({selectedCount}{' '}
+                      {selectedCount === 1 ? 'aba' : 'abas'})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs">
+                  <span className="text-slate-600">
+                    {selectedCount} de {validSheets.length}{' '}
+                    {validSheets.length === 1 ? 'aba válida selecionada' : 'abas válidas selecionadas'}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllValidSheets}
+                      className="font-semibold text-[#143B63] hover:underline"
+                    >
+                      Selecionar todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearSelectedSheets}
+                      className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                    >
+                      Desmarcar todas
+                    </button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-slate-200 bg-white max-h-72 overflow-y-auto">
+                  {parsedSheets.map((sheet) => {
+                    const isChecked = selectedSheetIndexes.includes(sheet.sheetIndex);
+                    const monthLabels = sheet.months
+                      .map((m) => `${m.monthLabel}/${m.year}`)
+                      .join(', ');
+
+                    return (
+                      <label
+                        key={`${sheet.sheetIndex}-${sheet.sheetName}`}
+                        className={`flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                          sheet.hasSchedule
+                            ? 'cursor-pointer hover:bg-slate-50'
+                            : 'cursor-not-allowed bg-slate-50/60 text-slate-400'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!sheet.hasSchedule}
+                          checked={sheet.hasSchedule && isChecked}
+                          onChange={() => handleToggleSheet(sheet.sheetIndex)}
+                          className="mt-0.5 rounded border-slate-300 text-[#143B63] focus:ring-[#143B63] disabled:opacity-40"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold ${
+                                sheet.hasSchedule ? 'text-slate-900' : 'text-slate-400'
+                              }`}
+                            >
+                              {sheet.sheetName}
+                            </span>
+                            {sheet.hasSchedule ? (
+                              <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                                {sheet.uniqueEmployees}{' '}
+                                {sheet.uniqueEmployees === 1 ? 'colaborador' : 'colaboradores'}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {sheet.isInstructionSheet
+                                  ? 'Aba de instruções'
+                                  : 'Sem escala detectada'}
+                              </span>
+                            )}
+                          </div>
+                          {sheet.hasSchedule && (
+                            <p className="mt-0.5 text-slate-600">
+                              {sheet.months.length === 1 ? 'Mês: ' : 'Meses: '}
+                              <span className="font-medium text-slate-800">{monthLabels}</span>
+                            </p>
+                          )}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Multi-Month / Multi-Sheet Parsed Preview */}
+          {!isSelectingSheets && parsedMonths && parsedMonths.length > 0 && (() => {
             const activeBlock = parsedMonths[activePreviewIdx] || parsedMonths[0];
             const selectedBlocks = parsedMonths.filter((_, idx) =>
               selectedImportIndexes.includes(idx)
             );
-            const totalSelectedRecords = selectedBlocks.reduce(
-              (acc, b) => acc + b.rows.length,
-              0
+            const distinctMonthCount = new Set(
+              selectedBlocks.map((b) => b.monthKey)
+            ).size;
+            const totalUniqueRecords = new Set(
+              selectedBlocks.flatMap((b) => b.rows.map((r) => r.docId))
+            ).size;
+            const distinctSheetCount = new Set(
+              parsedMonths.map((b) => b.sheetName)
+            ).size;
+            const hasMultipleWorkbookSheets = Boolean(
+              parsedSheets &&
+                (parsedSheets.filter((s) => s.hasSchedule).length > 1 ||
+                  parsedSheets.filter((s) => !s.isInstructionSheet).length > 1)
             );
             const yearOptions = Array.from({ length: 7 }, (_, i) => year - 1 + i);
 
@@ -1053,15 +1450,31 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
-                      Pré-visualização: {parsedMonths.length}{' '}
-                      {parsedMonths.length === 1 ? 'mês detectado' : 'meses detectados'} em "
-                      {importFileName}"
+                      Pré-visualização:{' '}
+                      {distinctSheetCount > 1
+                        ? `${distinctSheetCount} abas · ${parsedMonths.length} ${
+                            parsedMonths.length === 1 ? 'escala' : 'escalas'
+                          }`
+                        : `${parsedMonths.length} ${
+                            parsedMonths.length === 1 ? 'mês detectado' : 'meses detectados'
+                          }`}{' '}
+                      em "{importFileName}"
                     </p>
                     <p className="text-xs text-slate-600">
-                      Todos os meses encontrados na planilha serão registrados automaticamente nos respectivos calendários.
+                      Todos os meses e abas marcados serão registrados nos respectivos calendários.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {hasMultipleWorkbookSheets && (
+                      <button
+                        type="button"
+                        onClick={handleBackToSheetSelection}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <Layers className="h-3.5 w-3.5 text-[#143B63]" />
+                        Alterar abas
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleCancelImport}
@@ -1078,14 +1491,14 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {publishingImport
                         ? 'Publicando...'
-                        : `Publicar ${selectedBlocks.length} ${
-                            selectedBlocks.length === 1 ? 'mês' : 'meses'
-                          } (${totalSelectedRecords})`}
+                        : `Publicar ${distinctMonthCount} ${
+                            distinctMonthCount === 1 ? 'mês' : 'meses'
+                          } (${totalUniqueRecords})`}
                     </button>
                   </div>
                 </div>
 
-                {/* Detected Months Selector Strip */}
+                {/* Detected Months / Sheets Selector Strip */}
                 <div className="border-b border-slate-200 bg-white px-4 py-3 flex flex-wrap gap-2">
                   {parsedMonths.map((block, idx) => {
                     const isChecked = selectedImportIndexes.includes(idx);
@@ -1096,7 +1509,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
 
                     return (
                       <div
-                        key={`${block.monthKey}-${idx}`}
+                        key={block.id}
                         className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
                           isActiveTab
                             ? 'border-[#143B63] bg-slate-50'
@@ -1107,20 +1520,25 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => handleToggleImportMonth(idx)}
-                          aria-label={`Incluir ${block.monthLabel} de ${block.year}`}
+                          aria-label={`Incluir ${block.monthLabel} de ${block.year} (${block.sheetName})`}
                           className="rounded border-slate-300 text-[#143B63] focus:ring-[#143B63]"
                         />
                         <button
                           type="button"
                           onClick={() => setActivePreviewIdx(idx)}
-                          className={`font-semibold ${
+                          className={`font-semibold text-left ${
                             isChecked ? 'text-slate-900' : 'text-slate-400 line-through'
                           }`}
                         >
                           {block.monthLabel}
+                          {distinctSheetCount > 1 && (
+                            <span className="ml-1 font-normal text-slate-500">
+                              ({block.sheetName})
+                            </span>
+                          )}
                         </button>
                         <select
-                          aria-label={`Ano de ${block.monthLabel}`}
+                          aria-label={`Ano de ${block.monthLabel} (${block.sheetName})`}
                           value={block.year}
                           onChange={(e) =>
                             handleChangeImportMonthYear(idx, Number(e.target.value))
@@ -1141,6 +1559,42 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                   })}
                 </div>
 
+                {/* Team / Group Assignment Bar for Active Scale */}
+                <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5 flex-1 min-w-0">
+                    <label
+                      htmlFor="import-block-group"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                    >
+                      <Users className="h-3.5 w-3.5 text-[#143B63]" />
+                      Grupo / Equipe desta escala:
+                    </label>
+                    <input
+                      id="import-block-group"
+                      type="text"
+                      list="admin-team-groups-list"
+                      maxLength={60}
+                      value={blockGroupInputs[activeBlock.id] ?? ''}
+                      onChange={(e) =>
+                        handleChangeBlockGroup(activePreviewIdx, e.target.value)
+                      }
+                      placeholder="Ex.: Sala do transporte, Logística (opcional)"
+                      className="w-full sm:max-w-xs rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                    />
+                  </div>
+                  {parsedMonths.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleApplyGroupToAllBlocks(blockGroupInputs[activeBlock.id] ?? '')
+                      }
+                      className="self-start sm:self-auto rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap"
+                    >
+                      Aplicar grupo a todas ({parsedMonths.length})
+                    </button>
+                  )}
+                </div>
+
                 {parseWarnings.length > 0 && (
                   <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 space-y-1">
                     {parseWarnings.map((warn, idx) => (
@@ -1154,9 +1608,10 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                     <thead className="bg-white border-b border-slate-200 text-slate-500">
                       <tr>
                         <th className="px-4 py-2 font-semibold">
-                          Colaborador ({activeBlock.monthLabel}/{activeBlock.year})
+                          Colaborador ({activeBlock.monthLabel}/{activeBlock.year}
+                          {distinctSheetCount > 1 ? ` · ${activeBlock.sheetName}` : ''})
                         </th>
-                        <th className="px-4 py-2 font-semibold">Setor · Turno</th>
+                        <th className="px-4 py-2 font-semibold">Equipe / Grupo · Turno</th>
                         <th className="px-4 py-2 font-semibold text-right">Folgas (DS)</th>
                         <th className="px-4 py-2 font-semibold text-right">Feriados/Outros</th>
                       </tr>
@@ -1195,16 +1650,29 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               Equipe e Editor da Escala — {monthTitle}
             </h2>
           </div>
-          {dirtyIds.length > 0 && (
-            <button
-              type="button"
-              onClick={handleSaveAllDirty}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F2F50] transition-colors shrink-0 self-start sm:self-auto"
-            >
-              <Save className="h-3.5 w-3.5" />
-              Salvar alterações ({dirtyIds.length})
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+            {schedules.length > 0 && (
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => void handleExportPdf()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#143B63]" />
+                {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
+              </button>
+            )}
+            {dirtyIds.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSaveAllDirty}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F2F50] transition-colors"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Salvar alterações ({dirtyIds.length})
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Add Employee Form */}
@@ -1237,15 +1705,16 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                 htmlFor="new-emp-dept"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Setor (opcional)
+                Equipe / Grupo (opcional)
               </label>
               <input
                 id="new-emp-dept"
                 type="text"
+                list="admin-team-groups-list"
                 maxLength={60}
                 value={newDepartment}
                 onChange={(e) => setNewDepartment(e.target.value)}
-                placeholder="Ex.: Operações"
+                placeholder="Ex.: Sala do transporte"
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
               />
             </div>
@@ -1281,6 +1750,55 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           </div>
         </form>
 
+        {/* Admin-only Team Filter Bar */}
+        {!loadingSchedules && schedules.length > 0 && teamOptions.length > 0 && (
+          <div className="border-b border-slate-200 bg-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label
+                htmlFor="admin-team-filter"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+              >
+                <Filter className="h-3.5 w-3.5 text-[#143B63]" />
+                Filtrar por equipe:
+              </label>
+              <select
+                id="admin-team-filter"
+                value={teamFilter}
+                onChange={(e) => setTeamFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+              >
+                <option value={TEAM_FILTER_ALL}>
+                  Todas as equipes ({schedules.length})
+                </option>
+                {teamOptions.map((team) => (
+                  <option key={team.name} value={team.name}>
+                    {team.name} ({team.count})
+                  </option>
+                ))}
+                {unassignedCount > 0 && (
+                  <option value={TEAM_FILTER_NONE}>
+                    Sem equipe ({unassignedCount})
+                  </option>
+                )}
+              </select>
+              {teamFilter !== TEAM_FILTER_ALL && (
+                <button
+                  type="button"
+                  onClick={() => setTeamFilter(TEAM_FILTER_ALL)}
+                  className="text-xs font-medium text-[#143B63] hover:underline"
+                >
+                  Limpar filtro
+                </button>
+              )}
+            </div>
+            {teamFilter !== TEAM_FILTER_ALL && (
+              <span className="text-xs text-slate-500">
+                Exibindo {filteredSchedules.length} de {schedules.length} colaboradores
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Interactive Matrix */}
         {loadingSchedules ? (
           <div className="px-5 py-10 text-center text-sm text-slate-500">
@@ -1301,7 +1819,11 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                   <th className="sticky left-0 z-10 min-w-52 bg-slate-50 px-4 py-2.5 text-left font-semibold border-r border-slate-200">
-                    Funcionário ({schedules.length})
+                    Funcionário (
+                    {teamFilter !== TEAM_FILTER_ALL
+                      ? `${filteredSchedules.length} de ${schedules.length}`
+                      : schedules.length}
+                    )
                   </th>
                   {monthDaysInfo.map((d) => (
                     <th
@@ -1324,7 +1846,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {schedules.map((schedule) => {
+                {filteredSchedules.map((schedule) => {
                   const activeDays = draftDaysMap[schedule.id] ?? schedule.days;
                   const isDirty = Boolean(draftDaysMap[schedule.id]);
                   const isSaving = Boolean(savingIds[schedule.id]);
@@ -1604,11 +2126,12 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                       htmlFor="edit-emp-dept"
                       className="block text-xs font-semibold text-slate-700 mb-1"
                     >
-                      Setor
+                      Equipe / Grupo
                     </label>
                     <input
                       id="edit-emp-dept"
                       type="text"
+                      list="admin-team-groups-list"
                       maxLength={60}
                       value={editingEmployee.department}
                       onChange={(e) =>

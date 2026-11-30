@@ -16,8 +16,8 @@ import {
 } from './utils/timeRules';
 
 const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
-  { id: 'calculator', label: 'Hoje' },
-  { id: 'schedule', label: 'Escala do Mês' },
+  { id: 'schedule', label: 'Escala do mês' },
+  { id: 'calculator', label: 'Calculadora de ponto' },
 ];
 
 function isAdminPath(pathname: string): boolean {
@@ -27,7 +27,7 @@ function isAdminPath(pathname: string): boolean {
 
 export default function App() {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
-  const [activeView, setActiveView] = useState<AppView>('calculator');
+  const [activeView, setActiveView] = useState<AppView>('schedule');
   const [punches, setPunches] = useState<DailyPunches>(() => loadDraft());
   const [nowMinutes, setNowMinutes] = useState<number>(() => getNowMinutes());
   const [todayDate, setTodayDate] = useState<string>(() => getTodayISO());
@@ -40,7 +40,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleNavigateHome = (targetView: AppView = 'calculator') => {
+  const handleNavigateHome = (targetView: AppView = 'schedule') => {
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
       setPathname('/');
@@ -106,7 +106,7 @@ export default function App() {
           {/* Zone 1: Single-element Brand Wordmark */}
           <button
             type="button"
-            onClick={() => setActiveView('calculator')}
+            onClick={() => setActiveView('schedule')}
             className="font-display text-lg font-bold tracking-tight text-[#143B63] dark:text-slate-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#143B63]"
           >
             PontoCerto

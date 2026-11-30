@@ -100,7 +100,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => onNavigateHome('calculator')}
+              onClick={() => onNavigateHome('schedule')}
               className="font-display text-lg font-bold tracking-tight text-[#143B63] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#143B63]"
             >
               PontoCerto
@@ -115,7 +115,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
 
           <button
             type="button"
-            onClick={() => onNavigateHome('calculator')}
+            onClick={() => onNavigateHome('schedule')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="h-3.5 w-3.5" />

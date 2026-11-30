@@ -1,6 +1,6 @@
-export type ScheduleDayCode = 'T' | 'F' | 'FE' | 'FR' | 'A';
+export type ScheduleDayCode = 'T' | 'F' | 'BH' | 'FE' | 'FR' | 'A';
 
-export const SCHEDULE_CODE_CYCLE: ScheduleDayCode[] = ['T', 'F', 'FE', 'FR', 'A'];
+export const SCHEDULE_CODE_CYCLE: ScheduleDayCode[] = ['T', 'F', 'BH', 'FE', 'FR', 'A'];
 
 export interface ScheduleDayMeta {
   code: ScheduleDayCode;
@@ -33,6 +33,16 @@ export const SCHEDULE_DAY_META: Record<ScheduleDayCode, ScheduleDayMeta> = {
     matrixBtnClass: 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700',
     legendDotClass: 'bg-emerald-600',
     listTextClass: 'text-emerald-700',
+  },
+  BH: {
+    code: 'BH',
+    label: 'Banco de Horas',
+    shortLabel: 'BH',
+    cellBg: 'bg-violet-50/85',
+    badgeClass: 'rounded px-1 sm:px-1.5 py-0.5 bg-violet-600 text-white font-semibold',
+    matrixBtnClass: 'bg-violet-600 text-white border-violet-700 hover:bg-violet-700',
+    legendDotClass: 'bg-violet-600',
+    listTextClass: 'text-violet-700',
   },
   FE: {
     code: 'FE',
@@ -90,6 +100,7 @@ export interface ParsedSpreadsheetRow {
 }
 
 export interface ParsedMonthBlock {
+  id: string;
   monthIndex: number; // 0..11
   year: number;
   monthKey: string;
@@ -98,7 +109,19 @@ export interface ParsedMonthBlock {
   rows: ParsedSpreadsheetRow[];
 }
 
+export interface ParsedSheetResult {
+  sheetIndex: number;
+  sheetName: string;
+  months: ParsedMonthBlock[];
+  totalRecords: number;
+  uniqueEmployees: number;
+  warnings: string[];
+  hasSchedule: boolean;
+  isInstructionSheet: boolean;
+}
+
 export interface SpreadsheetParseResult {
+  sheets: ParsedSheetResult[];
   months: ParsedMonthBlock[];
   warnings: string[];
   error?: string;

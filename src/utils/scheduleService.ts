@@ -292,14 +292,16 @@ export async function publishMultiMonthSchedules(
     return { monthCount: 0, totalRecords: 0 };
   }
 
-  // Fetch existing published doc IDs per target monthKey so updates preserve createdAt
+  const uniqueMonthKeys = Array.from(new Set(activeBlocks.map((b) => b.monthKey)));
+
+  // Fetch existing published doc IDs per distinct monthKey so updates preserve createdAt
   const existingIds = new Set<string>();
   try {
     await Promise.all(
-      activeBlocks.map(async (block) => {
+      uniqueMonthKeys.map(async (targetMonthKey) => {
         const q = query(
           collection(db, 'schedules'),
-          where('monthKey', '==', block.monthKey),
+          where('monthKey', '==', targetMonthKey),
           where('isPublished', '==', true)
         );
         const snap = await getDocs(q);
@@ -310,12 +312,14 @@ export async function publishMultiMonthSchedules(
     handleFirestoreError(error, OperationType.LIST, 'schedules/multi_month_lookup');
   }
 
-  const allOperations: Array<{ monthKey: string; row: ParsedSpreadsheetRow }> = [];
+  // Deduplicate by docId across tabs so Firestore writeBatch never writes the same doc twice
+  const dedupedOpsMap = new Map<string, { monthKey: string; row: ParsedSpreadsheetRow }>();
   for (const block of activeBlocks) {
     for (const row of block.rows) {
-      allOperations.push({ monthKey: block.monthKey, row });
+      dedupedOpsMap.set(row.docId, { monthKey: block.monthKey, row });
     }
   }
+  const allOperations = Array.from(dedupedOpsMap.values());
 
   const CHUNK_SIZE = 400;
   try {
@@ -356,7 +360,7 @@ export async function publishMultiMonthSchedules(
     }
 
     return {
-      monthCount: activeBlocks.length,
+      monthCount: uniqueMonthKeys.length,
       totalRecords: allOperations.length,
     };
   } catch (error) {

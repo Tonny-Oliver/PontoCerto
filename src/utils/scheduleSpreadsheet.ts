@@ -1,6 +1,7 @@
 import {
   EmployeeScheduleRecord,
   ParsedMonthBlock,
+  ParsedSheetResult,
   ParsedSpreadsheetRow,
   ScheduleDayCode,
   SpreadsheetParseResult,
@@ -178,6 +179,18 @@ function normalizeDayCode(rawCell: unknown): { code: ScheduleDayCode; unrecogniz
   ) {
     return { code: 'F', unrecognized: false };
   }
+  if (
+    text === 'BH' ||
+    text === 'B.H' ||
+    text === 'B.H.' ||
+    text === 'BANCO' ||
+    text === 'BANCO DE HORAS' ||
+    text === 'BANCO HORAS' ||
+    text === 'COMP' ||
+    text === 'COMPENSACAO'
+  ) {
+    return { code: 'BH', unrecognized: false };
+  }
   if (text === 'FE' || text === 'FER' || text === 'FERIAS') {
     return { code: 'FE', unrecognized: false };
   }
@@ -203,6 +216,8 @@ function dayCodeToCompanyCell(code: ScheduleDayCode | undefined): string {
   switch (code) {
     case 'F':
       return 'DS';
+    case 'BH':
+      return 'BH';
     case 'FR':
       return 'FR';
     case 'FE':
@@ -538,6 +553,7 @@ export async function downloadStandardExcelTemplate(
     ['Código', 'Significado', 'Também aceito na importação'],
     ['(vazio) ou T', 'Trabalho', 'Trabalho, Trab, X'],
     ['DS', 'Folga / Descanso Semanal', 'F, Folga, DSR, Off'],
+    ['BH', 'Banco de Horas', 'B.H, Banco de Horas, Compensação'],
     ['FR', 'Feriado', 'Feriado'],
     ['FE', 'Férias', 'Férias, Ferias'],
     ['A', 'Afastamento / Atestado', 'AT, Atestado, Afastamento, Licença'],
@@ -629,7 +645,7 @@ export async function parseScheduleSpreadsheet(
   fallbackYear: number,
   fallbackMonthZeroBased: number
 ): Promise<SpreadsheetParseResult> {
-  const warnings: string[] = [];
+  const globalWarnings: string[] = [];
 
   try {
     const XLSX = await import('xlsx');
@@ -638,24 +654,34 @@ export async function parseScheduleSpreadsheet(
 
     if (!workbook.SheetNames.length) {
       return {
+        sheets: [],
         months: [],
         warnings: [],
         error: 'A planilha está vazia ou não possui abas válidas.',
       };
     }
 
-    const candidateSheetNames = workbook.SheetNames.filter(
-      (name) => !isInstructionSheetName(name)
-    );
-    const sheetsToScan =
-      candidateSheetNames.length > 0 ? candidateSheetNames : [workbook.SheetNames[0]];
+    const sheets: ParsedSheetResult[] = [];
 
-    const parsedMonthMap = new Map<string, ParsedMonthBlock>();
-    let totalUnrecognizedCells = 0;
-
-    for (const sheetName of sheetsToScan) {
+    for (let sheetIndex = 0; sheetIndex < workbook.SheetNames.length; sheetIndex++) {
+      const sheetName = workbook.SheetNames[sheetIndex];
       const sheet = workbook.Sheets[sheetName];
-      if (!sheet) continue;
+      const instructionHint = isInstructionSheetName(sheetName);
+      const sheetWarnings: string[] = [];
+
+      if (!sheet) {
+        sheets.push({
+          sheetIndex,
+          sheetName,
+          months: [],
+          totalRecords: 0,
+          uniqueEmployees: 0,
+          warnings: [],
+          hasSchedule: false,
+          isInstructionSheet: instructionHint,
+        });
+        continue;
+      }
 
       const merges: SheetMergeRange[] =
         (sheet['!merges'] as SheetMergeRange[] | undefined) || [];
@@ -665,12 +691,24 @@ export async function parseScheduleSpreadsheet(
         blankrows: true,
       });
 
-      if (rawRows.length < 2) continue;
+      if (rawRows.length < 2) {
+        sheets.push({
+          sheetIndex,
+          sheetName,
+          months: [],
+          totalRecords: 0,
+          uniqueEmployees: 0,
+          warnings: [],
+          hasSchedule: false,
+          isInstructionSheet: instructionHint,
+        });
+        continue;
+      }
 
       // Step 1: Find day-numbers row with 1+ contiguous day runs starting at 1
       let dayHeaderRow = -1;
       let segments: DayRunSegment[] = [];
-      const scanLimit = Math.min(rawRows.length, 25);
+      const scanLimit = Math.min(rawRows.length, 40);
 
       for (let r = 0; r < scanLimit; r++) {
         const found = extractDayRunSegments(rawRows[r] || [], r, rawRows, merges);
@@ -683,7 +721,7 @@ export async function parseScheduleSpreadsheet(
 
       // Fallback for small/partial sheets (< 7 day columns)
       if (dayHeaderRow === -1) {
-        for (let r = 0; r < Math.min(rawRows.length, 15); r++) {
+        for (let r = 0; r < Math.min(rawRows.length, 20); r++) {
           const row = rawRows[r] || [];
           const fallbackDays = new Map<number, number>();
           let hasNameHeader = false;
@@ -721,6 +759,16 @@ export async function parseScheduleSpreadsheet(
       }
 
       if (dayHeaderRow === -1 || segments.length === 0) {
+        sheets.push({
+          sheetIndex,
+          sheetName,
+          months: [],
+          totalRecords: 0,
+          uniqueEmployees: 0,
+          warnings: [],
+          hasSchedule: false,
+          isInstructionSheet: instructionHint,
+        });
         continue;
       }
 
@@ -774,13 +822,25 @@ export async function parseScheduleSpreadsheet(
         if (firstSegStartCol > 0) {
           nameCol = 0;
         } else {
+          sheets.push({
+            sheetIndex,
+            sheetName,
+            months: [],
+            totalRecords: 0,
+            uniqueEmployees: 0,
+            warnings: [],
+            hasSchedule: false,
+            isInstructionSheet: instructionHint,
+          });
           continue;
         }
       }
 
-      // Step 4: Resolve monthIndex + year for EVERY segment in left-to-right order
+      // Step 4: Resolve monthIndex + year for EVERY segment in left-to-right order inside this sheet
       let runningYear = headerYear ?? sheetNameInfo.explicitYear ?? fallbackYear;
       let prevMonthIndex: number | null = null;
+      let sheetUnrecognizedCells = 0;
+      const sheetMonthMap = new Map<string, ParsedMonthBlock>();
 
       segments.forEach((seg, segIdx) => {
         let resolvedMonthIndex = seg.monthIndex;
@@ -817,7 +877,10 @@ export async function parseScheduleSpreadsheet(
 
         const monthKey = formatMonthKey(resolvedYear, resolvedMonthIndex);
         const totalDays = getDaysInMonth(resolvedYear, resolvedMonthIndex);
-        const rowMap = new Map<string, ParsedSpreadsheetRow>();
+        const existingBlock = sheetMonthMap.get(monthKey);
+        const rowMap = new Map<string, ParsedSpreadsheetRow>(
+          existingBlock ? existingBlock.rows.map((item) => [item.docId, item]) : []
+        );
 
         for (let r = dayHeaderRow + 1; r < rawRows.length; r++) {
           const row = rawRows[r] || [];
@@ -826,7 +889,9 @@ export async function parseScheduleSpreadsheet(
 
           const normalizedName = normalizeEmployeeName(rawName);
           if (normalizedName.length < 2) {
-            warnings.push(`Linha ${r + 1}: nome "${rawName}" é muito curto e foi ignorado.`);
+            sheetWarnings.push(
+              `Aba "${sheetName}", linha ${r + 1}: nome "${rawName}" é muito curto e foi ignorado.`
+            );
             continue;
           }
 
@@ -847,7 +912,7 @@ export async function parseScheduleSpreadsheet(
             }
             const { code, unrecognized } = normalizeDayCode(row[colIdx]);
             if (unrecognized) {
-              totalUnrecognizedCells++;
+              sheetUnrecognizedCells++;
             }
             days[String(d)] = code;
             if (code === 'F') offCount++;
@@ -872,7 +937,8 @@ export async function parseScheduleSpreadsheet(
         );
 
         if (rows.length > 0) {
-          parsedMonthMap.set(monthKey, {
+          sheetMonthMap.set(monthKey, {
+            id: `${sheetIndex}::${sheetName}::${monthKey}`,
             monthIndex: resolvedMonthIndex,
             year: resolvedYear,
             monthKey,
@@ -882,31 +948,56 @@ export async function parseScheduleSpreadsheet(
           });
         }
       });
-    }
 
-    if (totalUnrecognizedCells > 0) {
-      warnings.push(
-        `${totalUnrecognizedCells} célula(s) tinham códigos fora do padrão e foram marcadas como Trabalho.`
+      if (sheetUnrecognizedCells > 0) {
+        sheetWarnings.push(
+          `Aba "${sheetName}": ${sheetUnrecognizedCells} célula(s) tinham códigos fora do padrão e foram marcadas como Trabalho.`
+        );
+      }
+
+      const sheetMonths = Array.from(sheetMonthMap.values()).sort((a, b) =>
+        a.monthKey.localeCompare(b.monthKey)
       );
+      const uniqueEmployeeSet = new Set<string>();
+      let totalRecords = 0;
+      for (const block of sheetMonths) {
+        totalRecords += block.rows.length;
+        for (const row of block.rows) {
+          uniqueEmployeeSet.add(row.normalizedName);
+        }
+      }
+
+      sheets.push({
+        sheetIndex,
+        sheetName,
+        months: sheetMonths,
+        totalRecords,
+        uniqueEmployees: uniqueEmployeeSet.size,
+        warnings: sheetWarnings,
+        hasSchedule: sheetMonths.length > 0,
+        isInstructionSheet: instructionHint,
+      });
+
+      globalWarnings.push(...sheetWarnings);
     }
 
-    const months = Array.from(parsedMonthMap.values()).sort((a, b) =>
-      a.monthKey.localeCompare(b.monthKey)
-    );
+    const months = sheets.flatMap((s) => s.months);
 
     if (months.length === 0) {
       return {
+        sheets,
         months: [],
-        warnings,
+        warnings: globalWarnings,
         error:
-          'Não encontramos a linha com os dias do mês (1, 2, 3...) e os colaboradores. Confira se a planilha contém a escala mensal.',
+          'Não encontramos a linha com os dias do mês (1, 2, 3...) e os colaboradores em nenhuma aba da planilha. Confira se o arquivo contém a escala mensal.',
       };
     }
 
-    return { months, warnings };
+    return { sheets, months, warnings: globalWarnings };
   } catch (err) {
     console.error('Erro ao ler planilha:', err);
     return {
+      sheets: [],
       months: [],
       warnings: [],
       error:
