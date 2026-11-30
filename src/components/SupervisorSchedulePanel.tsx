@@ -2014,38 +2014,36 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         )}
       </section>
 
-      {/* Section 3: Batch Holiday Adjustment (Super Admin only) */}
-      {isMainAdmin && (
-        <SuperAdminHolidayPanel
-          year={year}
-          month={month}
-          monthKey={monthKey}
-          monthTitle={monthTitle}
-          schedules={schedules}
-          loadingSchedules={loadingSchedules}
-          uid={user.uid}
-          onSyncDraftDays={(updatedDaysByScheduleId, changedDayKeys) => {
-            setDraftDaysMap((prev) => {
-              let mutated = false;
-              const next = { ...prev };
-              for (const [scheduleId, updatedDays] of Object.entries(updatedDaysByScheduleId)) {
-                if (next[scheduleId]) {
-                  const merged = { ...next[scheduleId] };
-                  for (const dayKey of changedDayKeys) {
-                    if (dayKey in updatedDays) {
-                      merged[dayKey] = updatedDays[dayKey];
-                    }
+      {/* Section 3: Batch Holiday Adjustment (All Authorized Admins) */}
+      <SuperAdminHolidayPanel
+        year={year}
+        month={month}
+        monthKey={monthKey}
+        monthTitle={monthTitle}
+        schedules={schedules}
+        loadingSchedules={loadingSchedules}
+        uid={user.uid}
+        onSyncDraftDays={(updatedDaysByScheduleId, changedDayKeys) => {
+          setDraftDaysMap((prev) => {
+            let mutated = false;
+            const next = { ...prev };
+            for (const [scheduleId, updatedDays] of Object.entries(updatedDaysByScheduleId)) {
+              if (next[scheduleId]) {
+                const merged = { ...next[scheduleId] };
+                for (const dayKey of changedDayKeys) {
+                  if (dayKey in updatedDays) {
+                    merged[dayKey] = updatedDays[dayKey];
                   }
-                  next[scheduleId] = merged;
-                  mutated = true;
                 }
+                next[scheduleId] = merged;
+                mutated = true;
               }
-              return mutated ? next : prev;
-            });
-          }}
-          onFeedback={setFeedback}
-        />
-      )}
+            }
+            return mutated ? next : prev;
+          });
+        }}
+        onFeedback={setFeedback}
+      />
 
       {/* Section 4: Authorized Supervisors Management (Bootstrapped Admin only) */}
       {isMainAdmin && (
