@@ -121,7 +121,7 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
           ? windows.exitWindowImpossible
             ? `Conflito: mín. ${formatClock(windows.exitMinFor8h)} > máx. ${formatClock(windows.exitMaxSafe)}`
             : `Segura: ${formatClock(windows.exitMinFor8h)} até ${formatClock(windows.exitMaxSafe, { showNextDayTag: true })}`
-          : 'Mín. 8h · Máx. 2h extras / 6h após almoço',
+          : 'Mín. 08h24 · Máx. 2h extras / 6h após almoço',
       isNext: guidance.step === 'exit',
     },
   ];
@@ -281,7 +281,7 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
                 {formatDuration(analysis.balanceMinutes, true)}
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Meta 08h00 · Máx +02h00
+                Meta 08h24 · Máx +02h00
               </div>
             </div>
 

@@ -11,10 +11,10 @@ export const RULE_CONSTANTS = {
   MIN_LUNCH: 60, // 1h00 (Regra 2)
   MAX_LUNCH: 119, // 1h59 — menos de 2h00 (Regra 2)
   MAX_AFTER_LUNCH: 360, // 6h00 (Regra 3)
-  MIN_DAILY_WORK: 480, // 8h00 (Regra 5)
+  MIN_DAILY_WORK: 504, // 8h24 (Regra 5 — 42h semanais na escala 5x2)
   MAX_OVERTIME: 120, // 2h00 (Regra 4)
-  MAX_DAILY_WORK: 600, // 10h00 (Regra 5 + Regra 4)
-  MIN_BEFORE_LUNCH_FOR_8H: 120, // 2h00 (needed so 8h - morning <= 6h after lunch)
+  MAX_DAILY_WORK: 624, // 10h24 (Regra 5 + Regra 4)
+  MIN_BEFORE_LUNCH_FOR_8H: 144, // 2h24 (needed so 8h24 - morning <= 6h after lunch)
 } as const;
 
 export function getTodayISO(): string {
@@ -181,7 +181,7 @@ export function evaluateTimecard(
     } else if (exitMaxByRule4 < exitMaxByRule3) {
       exitLimitingRule = 'Regra 4 (máx. 2h extras)';
     } else {
-      exitLimitingRule = 'Regras 3 e 4 (6h após almoço e 10h totais)';
+      exitLimitingRule = 'Regras 3 e 4 (6h após almoço e 10h24 totais)';
     }
 
     exitWindowImpossible = exitMinFor8h > exitMaxSafe;
@@ -235,7 +235,7 @@ export function evaluateTimecard(
         status: 'warning',
         measuredLabel: `${formatDuration(morningMinutes)} / 06h00`,
         detail:
-          'Abaixo de 6h, porém com menos de 2h00 antes do almoço não é possível atingir 8h00 sem ultrapassar 6h00 na tarde (Regra 3).',
+          'Abaixo de 6h, porém com menos de 02h24 antes do almoço não é possível atingir 08h24 sem ultrapassar 6h00 na tarde (Regra 3).',
       });
     } else {
       rules.push({
@@ -419,7 +419,7 @@ export function evaluateTimecard(
     });
   }
 
-  // Regra 4: Máx. 2h extras (total <= 10h)
+  // Regra 4: Máx. 2h extras (total <= 10h24)
   if (totalWorkedMinutes !== null && overtimeMinutes !== null) {
     if (totalWorkedMinutes > RULE_CONSTANTS.MAX_DAILY_WORK) {
       const excessOvertime = totalWorkedMinutes - RULE_CONSTANTS.MAX_DAILY_WORK;
@@ -427,7 +427,7 @@ export function evaluateTimecard(
         id: 4,
         code: 'Regra 4',
         title: 'Máx. 2h extras',
-        shortRule: 'Total diário até 10h00 (8h + 2h)',
+        shortRule: 'Total diário até 10h24 (08h24 + 02h00)',
         status: 'violation',
         measuredLabel: `+${formatDuration(overtimeMinutes)} / 02h00`,
         detail: `Passou do teto de 2h00 extras em ${formatDuration(excessOvertime)} (máximo permitido era até ${formatClock(exitMaxByRule4)}).`,
@@ -437,7 +437,7 @@ export function evaluateTimecard(
         id: 4,
         code: 'Regra 4',
         title: 'Máx. 2h extras',
-        shortRule: 'Total diário até 10h00 (8h + 2h)',
+        shortRule: 'Total diário até 10h24 (08h24 + 02h00)',
         status: 'ok',
         measuredLabel:
           overtimeMinutes > 0
@@ -454,68 +454,68 @@ export function evaluateTimecard(
       id: 4,
       code: 'Regra 4',
       title: 'Máx. 2h extras',
-      shortRule: 'Total diário até 10h00 (8h + 2h)',
+      shortRule: 'Total diário até 10h24 (08h24 + 02h00)',
       status: 'pending',
       measuredLabel: `Até ${formatClock(exitMaxByRule4)}`,
-      detail: `Limite de 10h00 totais atingido às ${formatClock(exitMaxByRule4, { showNextDayTag: true })}.`,
+      detail: `Limite de 10h24 totais atingido às ${formatClock(exitMaxByRule4, { showNextDayTag: true })}.`,
     });
   } else {
     rules.push({
       id: 4,
       code: 'Regra 4',
       title: 'Máx. 2h extras',
-      shortRule: 'Total diário até 10h00 (8h + 2h)',
+      shortRule: 'Total diário até 10h24 (08h24 + 02h00)',
       status: 'pending',
       measuredLabel: 'Aguardando',
       detail: 'Calculado automaticamente após a volta do almoço.',
     });
   }
 
-  // Regra 5: Mínimo 8h
+  // Regra 5: Mínimo 08h24
   if (totalWorkedMinutes !== null) {
     if (totalWorkedMinutes < RULE_CONSTANTS.MIN_DAILY_WORK) {
       const missing = RULE_CONSTANTS.MIN_DAILY_WORK - totalWorkedMinutes;
       rules.push({
         id: 5,
         code: 'Regra 5',
-        title: 'Mínimo 8h',
-        shortRule: 'Jornada diária mínima de 08h00',
+        title: 'Mínimo 08h24',
+        shortRule: 'Jornada diária mínima de 08h24',
         status: 'violation',
-        measuredLabel: `${formatDuration(totalWorkedMinutes)} / 08h00`,
-        detail: `Faltaram ${formatDuration(missing)} para completar 8h00 (saída mínima era ${formatClock(exitMinFor8h)}).`,
+        measuredLabel: `${formatDuration(totalWorkedMinutes)} / 08h24`,
+        detail: `Faltaram ${formatDuration(missing)} para completar 08h24 (saída mínima era ${formatClock(exitMinFor8h)}).`,
       });
     } else {
       rules.push({
         id: 5,
         code: 'Regra 5',
-        title: 'Mínimo 8h',
-        shortRule: 'Jornada diária mínima de 08h00',
+        title: 'Mínimo 08h24',
+        shortRule: 'Jornada diária mínima de 08h24',
         status: 'ok',
-        measuredLabel: `${formatDuration(totalWorkedMinutes)} / 08h00`,
-        detail: 'Carga horária mínima de 8h00 cumprida.',
+        measuredLabel: `${formatDuration(totalWorkedMinutes)} / 08h24`,
+        detail: 'Carga horária mínima de 08h24 cumprida.',
       });
     }
   } else if (exitMinFor8h !== null) {
     rules.push({
       id: 5,
       code: 'Regra 5',
-      title: 'Mínimo 8h',
-      shortRule: 'Jornada diária mínima de 08h00',
+      title: 'Mínimo 08h24',
+      shortRule: 'Jornada diária mínima de 08h24',
       status: exitWindowImpossible ? 'warning' : 'pending',
       measuredLabel: `A partir de ${formatClock(exitMinFor8h)}`,
       detail: exitWindowImpossible
         ? `Seria necessário sair às ${formatClock(exitMinFor8h)}, porém isso ultrapassa o limite de 6h após almoço (${formatClock(exitMaxByRule3)}).`
-        : `Você completa 8h00 trabalhadas às ${formatClock(exitMinFor8h, { showNextDayTag: true })}.`,
+        : `Você completa 08h24 trabalhadas às ${formatClock(exitMinFor8h, { showNextDayTag: true })}.`,
     });
   } else {
     rules.push({
       id: 5,
       code: 'Regra 5',
-      title: 'Mínimo 8h',
-      shortRule: 'Jornada diária mínima de 08h00',
+      title: 'Mínimo 08h24',
+      shortRule: 'Jornada diária mínima de 08h24',
       status: 'pending',
       measuredLabel: 'Aguardando',
-      detail: 'Informe a volta do almoço para calcular o horário exato das 8h00.',
+      detail: 'Informe a volta do almoço para calcular o horário exato das 08h24.',
     });
   }
 
@@ -556,7 +556,7 @@ export function evaluateTimecard(
       step: 'lunchOut',
       headline: 'Próximo ponto: Saída para Almoço',
       windowLabel: `${formatClock(lunchOutRecommendedMin)} até ${formatClock(lunchOutMax, { showNextDayTag: true })}`,
-      subtext: `Máximo até ${formatClock(lunchOutMax)} (Regra 1). Sair a partir de ${formatClock(lunchOutRecommendedMin)} garante espaço para completar 8h00 sem violar 6h00 à tarde.`,
+      subtext: `Máximo até ${formatClock(lunchOutMax)} (Regra 1). Sair a partir de ${formatClock(lunchOutRecommendedMin)} garante espaço para completar 08h24 sem violar 6h00 à tarde.`,
       tone,
       liveNote,
     };
@@ -592,9 +592,9 @@ export function evaluateTimecard(
     if (liveNow !== null && exitMinFor8h !== null && exitMaxSafe !== null) {
       const adjNow = liveNow < t3 % 1440 && t3 >= 1440 ? liveNow + 1440 : liveNow < t3 ? liveNow + 1440 : liveNow;
       if (adjNow < exitMinFor8h) {
-        liveNote = `Faltam ${formatDuration(exitMinFor8h - adjNow)} para completar as 8h00 mínimas`;
+        liveNote = `Faltam ${formatDuration(exitMinFor8h - adjNow)} para completar as 08h24 mínimas`;
       } else if (adjNow <= exitMaxSafe) {
-        liveNote = `8h00 cumpridas · Você pode sair agora (teto seguro termina em ${formatDuration(exitMaxSafe - adjNow)})`;
+        liveNote = `08h24 cumpridas · Você pode sair agora (teto seguro termina em ${formatDuration(exitMaxSafe - adjNow)})`;
         if (tone === 'neutral') tone = 'ok';
       } else {
         liveNote = `Teto seguro ultrapassado há ${formatDuration(adjNow - exitMaxSafe)}`;
@@ -609,8 +609,8 @@ export function evaluateTimecard(
         ? `Conflito: mín. ${formatClock(exitMinFor8h)} > máx. ${formatClock(exitMaxSafe)}`
         : `${formatClock(exitMinFor8h)} até ${formatClock(exitMaxSafe, { showNextDayTag: true })}`,
       subtext: exitWindowImpossible
-        ? `Como a manhã teve apenas ${formatDuration(morningMinutes)}, não é possível fechar 8h00 sem passar de 6h00 após o almoço.`
-        : `Mínimo ${formatClock(exitMinFor8h)} para 8h00 (Regra 5). Limite ${formatClock(exitMaxSafe)} definido por ${exitLimitingRule}.`,
+        ? `Como a manhã teve apenas ${formatDuration(morningMinutes)}, não é possível fechar 08h24 sem passar de 6h00 após o almoço.`
+        : `Mínimo ${formatClock(exitMinFor8h)} para 08h24 (Regra 5). Limite ${formatClock(exitMaxSafe)} definido por ${exitLimitingRule}.`,
       tone,
       liveNote,
     };

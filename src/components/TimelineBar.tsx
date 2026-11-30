@@ -36,7 +36,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   // Build span from t1 to the furthest relevant point (max safe exit, t4, or t1 + 11h)
   const spanStart = t1;
   const candidates = [
-    t1 + 660, // default 11h visual span (e.g. 8h work + 1h lunch + 2h overtime)
+    t1 + 684, // default 11h24 visual span (e.g. 8h24 work + 1h lunch + 2h overtime)
     t2 ?? 0,
     t3 ?? 0,
     t4 ?? 0,

@@ -11,7 +11,7 @@ import { EmployeeScheduleRecord, ScheduleDayCode } from '../types/schedule';
 import { getDaysInMonth } from '../utils/scheduleSpreadsheet';
 import { getTodayISO } from '../utils/timeRules';
 
-const HOURS_PER_WORKDAY = 8;
+const MINUTES_PER_WORKDAY = 504; // 08h24/dia (42h semanais na escala 5x2)
 const WEEKDAY_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const WEEKDAY_FULL = [
   'Domingo',
@@ -22,6 +22,14 @@ const WEEKDAY_FULL = [
   'Sexta',
   'Sábado',
 ];
+
+function formatMinutesAsHours(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  const hFormatted = h.toLocaleString('pt-BR');
+  return m === 0 ? `${hFormatted}h` : `${hFormatted}h${String(m).padStart(2, '0')}`;
+}
 
 function codeToShortDisplay(code: ScheduleDayCode): string {
   return code === 'F' ? 'DS' : code;
@@ -59,8 +67,8 @@ interface EmployeeStats {
   department: string;
   plannedWorkDays: number;
   workedWorkDays: number;
-  plannedHours: number;
-  workedHours: number;
+  plannedMinutes: number;
+  workedMinutes: number;
   progressPct: number;
   offDays: number;
   holidayDays: number;
@@ -75,8 +83,8 @@ interface DailyCurvePoint {
   label: string;
   weekdayShort: string;
   scheduledCount: number;
-  cumPlannedHours: number;
-  cumWorkedHours: number | null;
+  cumPlannedMinutes: number;
+  cumWorkedMinutes: number | null;
 }
 
 export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
@@ -221,10 +229,10 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
               .map((item) => item.wd)
           : [];
 
-      const plannedHours = plannedWorkDays * HOURS_PER_WORKDAY;
-      const workedHours = workedWorkDays * HOURS_PER_WORKDAY;
+      const plannedMinutes = plannedWorkDays * MINUTES_PER_WORKDAY;
+      const workedMinutes = workedWorkDays * MINUTES_PER_WORKDAY;
       const progressPct =
-        plannedHours > 0 ? Math.round((workedHours / plannedHours) * 100) : 0;
+        plannedMinutes > 0 ? Math.round((workedMinutes / plannedMinutes) * 100) : 0;
 
       employeeStats.push({
         id: emp.id,
@@ -233,8 +241,8 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
         department: emp.department,
         plannedWorkDays,
         workedWorkDays,
-        plannedHours,
-        workedHours,
+        plannedMinutes,
+        workedMinutes,
         progressPct,
         offDays,
         holidayDays,
@@ -250,27 +258,27 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
     let runningPlanned = 0;
     let runningWorked = 0;
     for (let d = 1; d <= totalDays; d++) {
-      const dayHours = dailyScheduledCounts[d - 1] * HOURS_PER_WORKDAY;
-      runningPlanned += dayHours;
+      const dayMinutes = dailyScheduledCounts[d - 1] * MINUTES_PER_WORKDAY;
+      runningPlanned += dayMinutes;
       if (d <= cutoffDay) {
-        runningWorked += dayHours;
+        runningWorked += dayMinutes;
       }
       curvePoints.push({
         day: d,
         label: `${String(d).padStart(2, '0')}/${String(monthNumber).padStart(2, '0')}`,
         weekdayShort: WEEKDAY_SHORT[dayWeekdays[d - 1]],
         scheduledCount: dailyScheduledCounts[d - 1],
-        cumPlannedHours: runningPlanned,
-        cumWorkedHours: d <= cutoffDay ? runningWorked : null,
+        cumPlannedMinutes: runningPlanned,
+        cumWorkedMinutes: d <= cutoffDay ? runningWorked : null,
       });
     }
 
-    const totalPlannedHours = totalPlannedWorkDays * HOURS_PER_WORKDAY;
-    const totalWorkedHours = totalWorkedWorkDays * HOURS_PER_WORKDAY;
-    const totalRemainingHours = Math.max(0, totalPlannedHours - totalWorkedHours);
+    const totalPlannedMinutes = totalPlannedWorkDays * MINUTES_PER_WORKDAY;
+    const totalWorkedMinutes = totalWorkedWorkDays * MINUTES_PER_WORKDAY;
+    const totalRemainingMinutes = Math.max(0, totalPlannedMinutes - totalWorkedMinutes);
     const overallProgressPct =
-      totalPlannedHours > 0
-        ? Math.round((totalWorkedHours / totalPlannedHours) * 100)
+      totalPlannedMinutes > 0
+        ? Math.round((totalWorkedMinutes / totalPlannedMinutes) * 100)
         : 0;
 
     // Sort employee off-day ranking: most DS first, then name
@@ -303,9 +311,9 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
       monthPeriodStatus,
       totalPlannedWorkDays,
       totalWorkedWorkDays,
-      totalPlannedHours,
-      totalWorkedHours,
-      totalRemainingHours,
+      totalPlannedMinutes,
+      totalWorkedMinutes,
+      totalRemainingMinutes,
       overallProgressPct,
       totalOffDays,
       totalHolidayDays,
@@ -328,36 +336,36 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
 
   // SVG Progression Chart geometry
   const chartGeometry = useMemo(() => {
-    const { curvePoints, totalPlannedHours, cutoffDay } = dashboardData;
+    const { curvePoints, totalPlannedMinutes, cutoffDay } = dashboardData;
     const svgW = 640;
     const svgH = 196;
-    const padL = 48;
+    const padL = 52;
     const padR = 14;
     const padT = 16;
     const padB = 28;
     const plotW = svgW - padL - padR;
     const plotH = svgH - padT - padB;
-    const maxY = Math.max(8, totalPlannedHours);
+    const maxY = Math.max(MINUTES_PER_WORKDAY, totalPlannedMinutes);
     const count = Math.max(1, curvePoints.length);
 
     const xForIndex = (idx: number) =>
       count === 1 ? padL + plotW / 2 : padL + (idx / (count - 1)) * plotW;
-    const yForHours = (hours: number) => padT + plotH - (hours / maxY) * plotH;
+    const yForMinutes = (mins: number) => padT + plotH - (mins / maxY) * plotH;
 
     const plannedPath = curvePoints
-      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${yForHours(pt.cumPlannedHours).toFixed(1)}`)
+      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${yForMinutes(pt.cumPlannedMinutes).toFixed(1)}`)
       .join(' ');
 
     const workedPoints = curvePoints
       .map((pt, idx) => ({ pt, idx }))
-      .filter(({ pt }) => pt.cumWorkedHours !== null);
+      .filter(({ pt }) => pt.cumWorkedMinutes !== null);
 
     const workedLinePath =
       workedPoints.length > 0
         ? workedPoints
             .map(
               ({ pt, idx }, i) =>
-                `${i === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${yForHours(pt.cumWorkedHours ?? 0).toFixed(1)}`
+                `${i === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${yForMinutes(pt.cumWorkedMinutes ?? 0).toFixed(1)}`
             )
             .join(' ')
         : '';
@@ -368,8 +376,11 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
         : '';
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-      const value = Math.round(maxY * ratio);
-      return { value, y: yForHours(value) };
+      const minutesVal = Math.round(maxY * ratio);
+      return {
+        label: `${Math.round(minutesVal / 60)}h`,
+        y: yForMinutes(minutesVal),
+      };
     });
 
     const xTicks = curvePoints
@@ -380,7 +391,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
       cutoffDay > 0 && cutoffDay <= curvePoints.length
         ? {
             x: xForIndex(cutoffDay - 1),
-            y: yForHours(curvePoints[cutoffDay - 1].cumWorkedHours ?? 0),
+            y: yForMinutes(curvePoints[cutoffDay - 1].cumWorkedMinutes ?? 0),
             point: curvePoints[cutoffDay - 1],
           }
         : null;
@@ -395,7 +406,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
       plotW,
       plotH,
       xForIndex,
-      yForHours,
+      yForMinutes,
       plannedPath,
       workedLinePath,
       workedAreaPath,
@@ -433,7 +444,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
             </span>
           </h2>
           <p className="mt-0.5 text-xs text-slate-600">
-            Progressão da jornada (base 8h/dia), concentração de folgas por colaborador e sequências de folga com feriado.
+            Progressão da jornada (base 08h24/dia · 42h/sem), concentração de folgas por colaborador e sequências de folga com feriado.
           </p>
         </div>
 
@@ -481,7 +492,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
             <div className="px-5 py-4">
               <p className="text-xs font-medium text-slate-500">{workedLabel}</p>
               <p className="mt-1 font-mono text-xl font-bold tabular-nums text-[#143B63]">
-                {dashboardData.totalWorkedHours.toLocaleString('pt-BR')}h
+                {formatMinutesAsHours(dashboardData.totalWorkedMinutes)}
               </p>
               <p className="mt-0.5 text-xs text-slate-600 font-mono tabular-nums">
                 {dashboardData.overallProgressPct}% da meta · {dashboardData.totalWorkedWorkDays}{' '}
@@ -492,10 +503,10 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
             <div className="px-5 py-4">
               <p className="text-xs font-medium text-slate-500">Horas Previstas no Mês</p>
               <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900">
-                {dashboardData.totalPlannedHours.toLocaleString('pt-BR')}h
+                {formatMinutesAsHours(dashboardData.totalPlannedMinutes)}
               </p>
               <p className="mt-0.5 text-xs text-slate-600 font-mono tabular-nums">
-                Restam {dashboardData.totalRemainingHours.toLocaleString('pt-BR')}h ·{' '}
+                Restam {formatMinutesAsHours(dashboardData.totalRemainingMinutes)} ·{' '}
                 {schedules.length} colab.
               </p>
             </div>
@@ -539,7 +550,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
                   {hoursChartTab === 'curve'
-                    ? 'Evolução acumulada das horas da equipe ao longo dos dias do mês (8h por dia de trabalho).'
+                    ? 'Evolução acumulada das horas da equipe ao longo dos dias do mês (08h24 por dia de trabalho).'
                     : 'Progresso individual de cada colaborador em relação às horas previstas na escala.'}
                 </p>
               </div>
@@ -577,11 +588,11 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                   <div className="flex flex-wrap items-center gap-4 text-slate-600">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-2.5 w-4 rounded-xs bg-[#143B63]" />
-                      Realizadas ({dashboardData.totalWorkedHours.toLocaleString('pt-BR')}h)
+                      Realizadas ({formatMinutesAsHours(dashboardData.totalWorkedMinutes)})
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-0.5 w-4 border-t-2 border-dashed border-slate-400" />
-                      Previstas ({dashboardData.totalPlannedHours.toLocaleString('pt-BR')}h)
+                      Previstas ({formatMinutesAsHours(dashboardData.totalPlannedMinutes)})
                     </span>
                   </div>
 
@@ -589,10 +600,10 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                     {activeHoverPoint ? (
                       <span>
                         Dia {activeHoverPoint.label} ({activeHoverPoint.weekdayShort}) ·{' '}
-                        {activeHoverPoint.cumWorkedHours !== null
-                          ? `Realizadas ${activeHoverPoint.cumWorkedHours.toLocaleString('pt-BR')}h`
+                        {activeHoverPoint.cumWorkedMinutes !== null
+                          ? `Realizadas ${formatMinutesAsHours(activeHoverPoint.cumWorkedMinutes)}`
                           : 'Previsto'}{' '}
-                        / {activeHoverPoint.cumPlannedHours.toLocaleString('pt-BR')}h ·{' '}
+                        / {formatMinutesAsHours(activeHoverPoint.cumPlannedMinutes)} ·{' '}
                         {activeHoverPoint.scheduledCount} em escala
                       </span>
                     ) : (
@@ -620,8 +631,8 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                     </defs>
 
                     {/* Horizontal Gridlines & Y Labels */}
-                    {chartGeometry.yTicks.map((tick) => (
-                      <g key={tick.value}>
+                    {chartGeometry.yTicks.map((tick, tickIdx) => (
+                      <g key={tickIdx}>
                         <line
                           x1={chartGeometry.padL}
                           y1={tick.y}
@@ -638,7 +649,7 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                           fill="#64748B"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {tick.value}h
+                          {tick.label}
                         </text>
                       </g>
                     ))}
@@ -695,10 +706,10 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                     {hoveredDayIdx !== null && dashboardData.curvePoints[hoveredDayIdx] && (() => {
                       const pt = dashboardData.curvePoints[hoveredDayIdx];
                       const hx = chartGeometry.xForIndex(hoveredDayIdx);
-                      const hyPlanned = chartGeometry.yForHours(pt.cumPlannedHours);
+                      const hyPlanned = chartGeometry.yForMinutes(pt.cumPlannedMinutes);
                       const hyWorked =
-                        pt.cumWorkedHours !== null
-                          ? chartGeometry.yForHours(pt.cumWorkedHours)
+                        pt.cumWorkedMinutes !== null
+                          ? chartGeometry.yForMinutes(pt.cumWorkedMinutes)
                           : null;
                       return (
                         <g pointerEvents="none">
@@ -799,9 +810,11 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
                           style={{ width: `${Math.min(100, emp.progressPct)}%` }}
                         />
                       </div>
-                      <span className="font-mono tabular-nums text-slate-700 whitespace-nowrap w-28 text-right">
-                        <strong className="text-slate-900">{emp.workedHours}h</strong> /{' '}
-                        {emp.plannedHours}h
+                      <span className="font-mono tabular-nums text-slate-700 whitespace-nowrap w-32 text-right">
+                        <strong className="text-slate-900">
+                          {formatMinutesAsHours(emp.workedMinutes)}
+                        </strong>{' '}
+                        / {formatMinutesAsHours(emp.plannedMinutes)}
                       </span>
                       <span className="font-mono tabular-nums text-slate-500 whitespace-nowrap w-9 text-right">
                         {emp.progressPct}%
