@@ -177,8 +177,6 @@ export const ScheduleView: React.FC = () => {
       isToday: boolean;
     }> = [];
 
-    let workDays = 0;
-    let offDays = 0;
     const presentSpecialCodes = new Set<ScheduleDayCode>();
 
     for (let d = 1; d <= totalDays; d++) {
@@ -186,9 +184,9 @@ export const ScheduleView: React.FC = () => {
       const weekday = new Date(year, month, d).getDay();
       const code: ScheduleDayCode = selectedSchedule.days[String(d)] || 'T';
 
-      if (code === 'T') workDays++;
-      else if (code === 'F') offDays++;
-      else presentSpecialCodes.add(code);
+      if (code !== 'T' && code !== 'F') {
+        presentSpecialCodes.add(code);
+      }
 
       items.push({
         day: d,
@@ -205,8 +203,6 @@ export const ScheduleView: React.FC = () => {
     return {
       firstWeekday,
       items,
-      workDays,
-      offDays,
       nonWorkList,
       nextOffDay,
       presentSpecialCodes: Array.from(presentSpecialCodes),
@@ -397,36 +393,18 @@ export const ScheduleView: React.FC = () => {
                   </button>
                 </section>
 
-                {/* 3-Metric Summary Strip */}
-                <div className="grid grid-cols-3 gap-3 sm:gap-4">
-                  <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
-                    <p className="text-[11px] sm:text-xs font-medium text-slate-500">
-                      Dias de Trabalho
-                    </p>
-                    <p className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums text-slate-900">
-                      {calendarData.workDays}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
-                    <p className="text-[11px] sm:text-xs font-medium text-slate-500">
-                      Folgas no Mês
-                    </p>
-                    <p className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
-                      {calendarData.offDays}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
-                    <p className="text-[11px] sm:text-xs font-medium text-slate-500">
-                      Próxima Folga
-                    </p>
-                    <p className="mt-1 font-mono text-sm sm:text-lg font-bold tabular-nums text-[#143B63]">
-                      {calendarData.nextOffDay
-                        ? `${String(calendarData.nextOffDay.day).padStart(2, '0')}/${String(
-                            month + 1
-                          ).padStart(2, '0')} · ${WEEKDAY_HEADERS[calendarData.nextOffDay.weekday]}`
-                        : '—'}
-                    </p>
-                  </div>
+                {/* Next Off Day Summary Card */}
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+                    Próxima Folga
+                  </p>
+                  <p className="mt-1 font-mono text-sm sm:text-lg font-bold tabular-nums text-[#143B63]">
+                    {calendarData.nextOffDay
+                      ? `${String(calendarData.nextOffDay.day).padStart(2, '0')}/${String(
+                          month + 1
+                        ).padStart(2, '0')} · ${WEEKDAY_HEADERS[calendarData.nextOffDay.weekday]}`
+                      : '—'}
+                  </p>
                 </div>
 
                 {/* Main Split: Calendar + Chronological Days Off / Special Days */}

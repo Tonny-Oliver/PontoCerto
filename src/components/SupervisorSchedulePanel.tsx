@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   AlertCircle,
+  CalendarDays,
   Check,
   CheckCircle2,
   Copy,
@@ -66,6 +67,7 @@ import {
   sanitizeField,
 } from '../utils/scheduleSpreadsheet';
 import { exportScheduleToPdf } from '../utils/schedulePdfExport';
+import { exportIndividualTimecardsToPdf } from '../utils/timecardPdfExport';
 import { AdminScheduleDashboard } from './AdminScheduleDashboard';
 import { SuperAdminHolidayPanel } from './SuperAdminHolidayPanel';
 
@@ -158,6 +160,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [exportingTimecardsPdf, setExportingTimecardsPdf] = useState<boolean>(false);
 
   // Feedback toast/banner
   const [feedback, setFeedback] = useState<{
@@ -1078,6 +1081,30 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     }
   };
 
+  const handleExportIndividualTimecardsPdf = async () => {
+    const targetList = filteredSchedules;
+    if (targetList.length === 0 || exportingTimecardsPdf) return;
+    setExportingTimecardsPdf(true);
+    setFeedback(null);
+    try {
+      await exportIndividualTimecardsToPdf({
+        year,
+        monthZeroBased: month,
+        schedules: targetList,
+        draftDaysMap,
+        teamFilterLabel: activeTeamFilterLabel,
+      });
+    } catch (err) {
+      console.error('Erro ao exportar folhas de ponto:', err);
+      setFeedback({
+        type: 'error',
+        message: 'Não foi possível gerar o PDF das folhas de ponto. Tente novamente.',
+      });
+    } finally {
+      setExportingTimecardsPdf(false);
+    }
+  };
+
   // Authorized supervisor workspace
   return (
     <div className="space-y-6">
@@ -1103,6 +1130,16 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         <div className="flex flex-wrap items-center gap-2">
           {filteredSchedules.length > 0 && (
             <>
+              <button
+                type="button"
+                disabled={exportingTimecardsPdf}
+                onClick={() => void handleExportIndividualTimecardsPdf()}
+                title="Gerar um único PDF com o calendário individual da escala de cada colaborador (1 página por pessoa)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+              >
+                <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
+                {exportingTimecardsPdf ? 'Gerando Calendários...' : 'Calendários Individuais (PDF)'}
+              </button>
               <button
                 type="button"
                 disabled={exportingPdf}
@@ -1652,16 +1689,28 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-            {schedules.length > 0 && (
-              <button
-                type="button"
-                disabled={exportingPdf}
-                onClick={() => void handleExportPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-              >
-                <FileText className="h-3.5 w-3.5 text-[#143B63]" />
-                {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
-              </button>
+            {filteredSchedules.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={exportingTimecardsPdf}
+                  onClick={() => void handleExportIndividualTimecardsPdf()}
+                  title="Gerar um único PDF com o calendário individual da escala de cada colaborador (1 página por pessoa)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                >
+                  <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
+                  {exportingTimecardsPdf ? 'Gerando Calendários...' : 'Calendários Individuais (PDF)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleExportPdf()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                >
+                  <FileText className="h-3.5 w-3.5 text-[#143B63]" />
+                  {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
+                </button>
+              </>
             )}
             {dirtyIds.length > 0 && (
               <button
