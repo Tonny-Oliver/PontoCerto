@@ -67,6 +67,7 @@ import {
 } from '../utils/scheduleSpreadsheet';
 import { exportScheduleToPdf } from '../utils/schedulePdfExport';
 import { AdminScheduleDashboard } from './AdminScheduleDashboard';
+import { SuperAdminHolidayPanel } from './SuperAdminHolidayPanel';
 
 const WEEKDAY_LETTERS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 const TEAM_FILTER_ALL = '__ALL__';
@@ -1090,7 +1091,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-white px-5 py-3.5">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Sessão de Encarregado
+            {isMainAdmin ? 'Sessão Super Admin' : 'Sessão de Encarregado'}
           </p>
           <p className="mt-0.5 text-sm font-medium text-slate-900 truncate">
             {user.displayName || sessionIdentifier || 'Encarregado'}
@@ -1964,7 +1965,40 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         )}
       </section>
 
-      {/* Section 3: Authorized Supervisors Management (Bootstrapped Admin only) */}
+      {/* Section 3: Batch Holiday Adjustment (Super Admin only) */}
+      {isMainAdmin && (
+        <SuperAdminHolidayPanel
+          year={year}
+          month={month}
+          monthKey={monthKey}
+          monthTitle={monthTitle}
+          schedules={schedules}
+          loadingSchedules={loadingSchedules}
+          uid={user.uid}
+          onSyncDraftDays={(updatedDaysByScheduleId, changedDayKeys) => {
+            setDraftDaysMap((prev) => {
+              let mutated = false;
+              const next = { ...prev };
+              for (const [scheduleId, updatedDays] of Object.entries(updatedDaysByScheduleId)) {
+                if (next[scheduleId]) {
+                  const merged = { ...next[scheduleId] };
+                  for (const dayKey of changedDayKeys) {
+                    if (dayKey in updatedDays) {
+                      merged[dayKey] = updatedDays[dayKey];
+                    }
+                  }
+                  next[scheduleId] = merged;
+                  mutated = true;
+                }
+              }
+              return mutated ? next : prev;
+            });
+          }}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* Section 4: Authorized Supervisors Management (Bootstrapped Admin only) */}
       {isMainAdmin && (
         <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="border-b border-slate-200 px-5 py-4">

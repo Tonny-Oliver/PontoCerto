@@ -368,6 +368,143 @@ export async function publishMultiMonthSchedules(
   }
 }
 
+export interface BatchHolidayAdjustmentInput {
+  schedules: EmployeeScheduleRecord[];
+  dayKeys: string[];
+  totalDaysInMonth: number;
+  mode: 'apply' | 'remove';
+  preserveOtherSpecialCodes?: boolean;
+  uid: string;
+}
+
+export interface BatchHolidayAdjustmentResult {
+  updatedCount: number;
+  preservedOffCount: number;
+  preservedOtherCount: number;
+  unchangedCount: number;
+  updatedDaysByScheduleId: Record<string, Record<string, ScheduleDayCode>>;
+}
+
+export async function batchAdjustHolidayForSchedules({
+  schedules,
+  dayKeys,
+  totalDaysInMonth,
+  mode,
+  preserveOtherSpecialCodes = true,
+  uid,
+}: BatchHolidayAdjustmentInput): Promise<BatchHolidayAdjustmentResult> {
+  const validDayKeys = Array.from(
+    new Set(
+      dayKeys
+        .map((k) => Number(k))
+        .filter(
+          (n) => Number.isInteger(n) && n >= 1 && n <= Math.min(31, totalDaysInMonth)
+        )
+        .map((n) => String(n))
+    )
+  );
+
+  if (schedules.length === 0 || validDayKeys.length === 0) {
+    return {
+      updatedCount: 0,
+      preservedOffCount: 0,
+      preservedOtherCount: 0,
+      unchangedCount: 0,
+      updatedDaysByScheduleId: {},
+    };
+  }
+
+  let preservedOffCount = 0;
+  let preservedOtherCount = 0;
+  let unchangedCount = 0;
+
+  const pendingUpdates: Array<{
+    id: string;
+    days: Record<string, ScheduleDayCode>;
+  }> = [];
+  const updatedDaysByScheduleId: Record<string, Record<string, ScheduleDayCode>> = {};
+
+  for (const schedule of schedules) {
+    const nextDays: Record<string, ScheduleDayCode> = {};
+    for (const [k, v] of Object.entries(schedule.days)) {
+      const dayNum = Number(k);
+      if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= Math.min(31, totalDaysInMonth)) {
+        nextDays[String(dayNum)] = v;
+      }
+    }
+
+    let scheduleChanged = false;
+
+    for (const dayKey of validDayKeys) {
+      const currentCode: ScheduleDayCode = nextDays[dayKey] || 'T';
+
+      if (mode === 'apply') {
+        // Hard rule: scheduled day off (F / DS) ALWAYS prevails over holiday
+        if (currentCode === 'F') {
+          preservedOffCount++;
+          continue;
+        }
+        if (currentCode === 'FR') {
+          unchangedCount++;
+          continue;
+        }
+        if (
+          preserveOtherSpecialCodes &&
+          (currentCode === 'FE' || currentCode === 'A' || currentCode === 'BH')
+        ) {
+          preservedOtherCount++;
+          continue;
+        }
+        nextDays[dayKey] = 'FR';
+        scheduleChanged = true;
+      } else {
+        if (currentCode === 'FR') {
+          nextDays[dayKey] = 'T';
+          scheduleChanged = true;
+        } else if (currentCode === 'F') {
+          preservedOffCount++;
+        } else {
+          unchangedCount++;
+        }
+      }
+    }
+
+    if (scheduleChanged) {
+      pendingUpdates.push({ id: schedule.id, days: nextDays });
+      updatedDaysByScheduleId[schedule.id] = nextDays;
+    }
+  }
+
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < pendingUpdates.length; i += CHUNK_SIZE) {
+      const chunk = pendingUpdates.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+
+      for (const item of chunk) {
+        const ref = doc(db, 'schedules', item.id);
+        batch.update(ref, {
+          days: item.days,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    }
+
+    return {
+      updatedCount: pendingUpdates.length,
+      preservedOffCount,
+      preservedOtherCount,
+      unchangedCount,
+      updatedDaysByScheduleId,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'schedules/holiday_batch_adjust');
+  }
+}
+
 export async function deleteEmployeeSchedule(scheduleId: string): Promise<void> {
   const ref = doc(db, 'schedules', scheduleId);
   try {
