@@ -157,14 +157,6 @@ export async function exportScheduleToPdf({
         fillColor: d.isSunday ? ([15, 47, 80] as [number, number, number]) : ([20, 59, 99] as [number, number, number]),
       },
     })),
-    {
-      content: 'DS',
-      rowSpan: 2,
-      styles: {
-        halign: 'center' as const,
-        valign: 'middle' as const,
-      },
-    },
   ];
 
   const headRow2 = daysMeta.map((d) => ({
@@ -180,12 +172,10 @@ export async function exportScheduleToPdf({
   const bodyRows = sortedSchedules.map((emp) => {
     const activeDays = draftDaysMap?.[emp.id] || emp.days;
     const codes: ScheduleDayCode[] = [];
-    let offCount = 0;
 
     const dayCells = daysMeta.map((d) => {
       const code: ScheduleDayCode = activeDays[d.key] || 'T';
       codes.push(code);
-      if (code === 'F') offCount++;
       return codeToPdfCell(code);
     });
 
@@ -194,18 +184,16 @@ export async function exportScheduleToPdf({
     const subtitle = [emp.department, emp.shift].filter(Boolean).join(' · ');
     const nameCell = subtitle ? `${emp.employeeName}\n${subtitle}` : emp.employeeName;
 
-    return [nameCell, ...dayCells, String(offCount)];
+    return [nameCell, ...dayCells];
   });
 
   // Compute exact column widths to fill 277mm cleanly
   const usableWidth = pageWidth - marginX * 2;
-  const totalColWidth = 9;
-  const dayColWidth = Math.min(7.2, Math.floor(((usableWidth - 46 - totalColWidth) / totalDays) * 10) / 10);
-  const nameColWidth = Math.max(42, usableWidth - totalColWidth - dayColWidth * totalDays);
+  const dayColWidth = Math.min(7.2, Math.floor(((usableWidth - 46) / totalDays) * 10) / 10);
+  const nameColWidth = Math.max(42, usableWidth - dayColWidth * totalDays);
 
   const columnStyles: Record<number, { cellWidth?: number; halign?: 'left' | 'center' | 'right' }> = {
     0: { cellWidth: nameColWidth, halign: 'left' },
-    [totalDays + 1]: { cellWidth: totalColWidth, halign: 'center' },
   };
   for (let i = 1; i <= totalDays; i++) {
     columnStyles[i] = { cellWidth: dayColWidth, halign: 'center' };
@@ -247,14 +235,6 @@ export async function exportScheduleToPdf({
         return;
       }
 
-      // Total DS summary column
-      if (data.column.index === totalDays + 1) {
-        data.cell.styles.fontStyle = 'bold';
-        data.cell.styles.textColor = [4, 120, 87];
-        data.cell.styles.fillColor = [240, 253, 244];
-        return;
-      }
-
       // Individual day columns (1..totalDays)
       const dayIdx = data.column.index - 1;
       const code = rowCodesMatrix[data.row.index]?.[dayIdx] || 'T';
@@ -288,12 +268,12 @@ export async function exportScheduleToPdf({
     },
   });
 
-  // Legend & Signature Block after table
+  // Legend Block after table
   const finalY =
     (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 40;
 
   let blockY = finalY + 6;
-  if (blockY + 22 > pageHeight - 12) {
+  if (blockY + 6 > pageHeight - 12) {
     doc.addPage();
     blockY = 18;
   }
@@ -307,27 +287,10 @@ export async function exportScheduleToPdf({
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text(
-    '(vazio) Trabalho   ·   DS Folga / Descanso Semanal   ·   BH Banco de Horas   ·   FR Feriado   ·   FE Férias   ·   A Afastamento   ·   Coluna DS = Total de folgas no mês',
+    '(vazio) Trabalho   ·   DS Folga / Descanso Semanal   ·   BH Banco de Horas   ·   FR Feriado   ·   FE Férias   ·   A Afastamento',
     marginX + 14,
     blockY
   );
-
-  // Clean Signature Lines for Printing / Filing
-  const sigY = blockY + 14;
-  const sigLineWidth = 78;
-  const leftSigX = marginX;
-  const rightSigX = marginX + sigLineWidth + 24;
-
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.3);
-  doc.line(leftSigX, sigY, leftSigX + sigLineWidth, sigY);
-  doc.line(rightSigX, sigY, rightSigX + sigLineWidth, sigY);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Visto Encarregado', leftSigX, sigY + 4);
-  doc.text('Visto Gerência', rightSigX, sigY + 4);
 
   // Page numbers & footer on every page
   const totalPages = doc.getNumberOfPages();
