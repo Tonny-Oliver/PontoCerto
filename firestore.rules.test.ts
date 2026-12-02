@@ -148,4 +148,14 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     docId: 'attacker-uid',
     payload: { displayName: 'Attacker', role: 'admin', createdBy: 'attacker-uid' },
   },
+  {
+    id: 13,
+    name: 'New admin creation locked while disabled',
+    collection: 'admins',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'admin-1', email: 'tonny.azin@gmail.com', email_verified: true },
+    docId: 'new-admin-uid',
+    payload: { displayName: 'New Admin', role: 'admin', createdBy: 'admin-1' },
+  },
 ];

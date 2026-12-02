@@ -38,6 +38,12 @@ export interface SupervisorAdminRecord {
   createdBy: string;
 }
 
+export function isGoogleAccountUser(user: User | null): boolean {
+  return Boolean(
+    user?.providerData.some((provider) => provider.providerId === 'google.com')
+  );
+}
+
 export function isBootstrappedSupervisor(user: User | null): boolean {
   return Boolean(
     user &&
@@ -52,6 +58,10 @@ export async function checkIsSupervisor(user: User | null): Promise<boolean> {
   }
   if (isBootstrappedSupervisor(user)) {
     return true;
+  }
+  // Google sign-in is strictly restricted to the existing registered admin account
+  if (isGoogleAccountUser(user)) {
+    return false;
   }
   try {
     const adminSnap = await getDoc(doc(db, 'admins', user.uid));
@@ -95,31 +105,11 @@ export function subscribeAdmins(
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export async function addSupervisorAdmin(
-  adminUid: string,
-  displayName: string,
-  creatorUid: string
+  _adminUid: string,
+  _displayName: string,
+  _creatorUid: string
 ): Promise<void> {
-  const cleanUid = adminUid.trim();
-  const cleanName = sanitizeField(displayName, 80);
-
-  if (!VALID_ID_REGEX.test(cleanUid)) {
-    throw new Error('UID inválido. Copie o UID exatamente como aparece no Firebase Console.');
-  }
-  if (cleanName.length < 2) {
-    throw new Error('Informe um nome de exibição com pelo menos 2 caracteres.');
-  }
-
-  const ref = doc(db, 'admins', cleanUid);
-  try {
-    await setDoc(ref, {
-      displayName: cleanName,
-      role: 'admin',
-      createdBy: creatorUid,
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `admins/${cleanUid}`);
-  }
+  throw new Error('O cadastro de novos administradores está desativado no momento.');
 }
 
 export async function removeSupervisorAdmin(adminUid: string): Promise<void> {

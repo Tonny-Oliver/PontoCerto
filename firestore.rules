@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     // Delegated supervisors are explicitly authorized by UID in /admins/{uid}
-    // by the verified bootstrapped admin (immune to email spoofing).
+    // (existing records only; creation of new admins is currently locked).
     function isDelegatedAdmin() {
       return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
@@ -93,21 +93,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidAdmin(data) {
-      return data.keys().hasAll(['displayName', 'role', 'createdBy', 'createdAt'])
-        && data.keys().hasOnly(['displayName', 'role', 'createdBy', 'createdAt'])
-        && data.displayName is string
-        && data.displayName.size() >= 2
-        && data.displayName.size() <= 80
-        && data.role is string
-        && data.role == 'admin'
-        && data.createdBy is string
-        && data.createdBy.size() >= 1
-        && data.createdBy.size() <= 128
-        && data.createdBy == request.auth.uid
-        && data.createdAt is timestamp;
-    }
-
     // --- Collection: /schedules/{scheduleId} ---
     // Publicly consultable by employees when isPublished == true (contains zero PII).
     // Only authorized supervisors (isAdmin) may create, update, or delete schedules.
@@ -148,24 +133,16 @@ service cloud.firestore {
     }
 
     // --- Collection: /admins/{adminUid} ---
-    // Only the verified bootstrapped admin can manage supervisor accounts.
+    // Creation and updates of new admin users are strictly locked for now.
+    // Existing delegated admins can verify their own UID; the bootstrapped admin can list or revoke existing admins.
     match /admins/{adminUid} {
       allow get: if isSignedIn()
         && isValidId(adminUid)
         && (request.auth.uid == adminUid || isBootstrappedAdmin());
       allow list: if isBootstrappedAdmin() && existing().role == 'admin';
 
-      allow create: if isBootstrappedAdmin()
-        && isValidId(adminUid)
-        && isValidAdmin(incoming())
-        && incoming().createdAt == request.time;
-
-      allow update: if isBootstrappedAdmin()
-        && isValidId(adminUid)
-        && isValidAdmin(incoming())
-        && incoming().createdAt == existing().createdAt
-        && incoming().createdBy == existing().createdBy
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role']);
+      allow create: if false;
+      allow update: if false;
 
       allow delete: if isBootstrappedAdmin()
         && isValidId(adminUid);

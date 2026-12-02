@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  deleteUser,
+  getAdditionalUserInfo,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -11,7 +13,6 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
-  Copy,
   Download,
   Eye,
   EyeOff,
@@ -27,7 +28,6 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -46,10 +46,10 @@ import {
   ScheduleDayCode,
 } from '../types/schedule';
 import {
-  addSupervisorAdmin,
   checkIsSupervisor,
   deleteEmployeeSchedule,
   isBootstrappedSupervisor,
+  isGoogleAccountUser,
   publishMultiMonthSchedules,
   removeSupervisorAdmin,
   saveEmployeeSchedule,
@@ -103,18 +103,15 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const handlingGoogleSignInRef = useRef(false);
 
   // Username + Password login form state
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [copiedUid, setCopiedUid] = useState(false);
 
-  // Delegated supervisors management (only for bootstrapped admin)
+  // Existing delegated supervisors (new admin registration is currently locked)
   const [admins, setAdmins] = useState<SupervisorAdminRecord[]>([]);
-  const [newAdminUid, setNewAdminUid] = useState('');
-  const [newAdminName, setNewAdminName] = useState('');
-  const [savingAdmin, setSavingAdmin] = useState(false);
   const [removingAdminUid, setRemovingAdminUid] = useState<string | null>(null);
 
   // Import state (supports multiple sheets and multiple months detected from the spreadsheet)
@@ -188,13 +185,34 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
+      if (handlingGoogleSignInRef.current) {
+        return;
+      }
       setAuthReady(true);
       setCheckingRole(true);
       if (currentUser) {
+        const googleUser = isGoogleAccountUser(currentUser);
         const allowed = await checkIsSupervisor(currentUser);
-        setIsSupervisor(allowed);
+        if (!allowed) {
+          setIsSupervisor(false);
+          setUser(null);
+          setAuthError(
+            googleUser
+              ? 'Acesso negado. Apenas a conta Google do administrador já cadastrado pode entrar.'
+              : 'Acesso não autorizado. O cadastro de novos administradores está desativado no momento.'
+          );
+          try {
+            await signOut(auth);
+          } catch {
+            // Ignore sign-out cleanup error
+          }
+          setCheckingRole(false);
+          return;
+        }
+        setUser(currentUser);
+        setIsSupervisor(true);
       } else {
+        setUser(null);
         setIsSupervisor(false);
       }
       setCheckingRole(false);
@@ -338,8 +356,31 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     setSigningInGoogle(true);
+    handlingGoogleSignInRef.current = true;
     try {
-      await signInWithPopup(auth, googleProvider);
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (!isBootstrappedSupervisor(credential.user)) {
+        const additionalInfo = getAdditionalUserInfo(credential);
+        if (additionalInfo?.isNewUser) {
+          try {
+            await deleteUser(credential.user);
+          } catch {
+            await signOut(auth);
+          }
+        } else {
+          await signOut(auth);
+        }
+        setUser(null);
+        setIsSupervisor(false);
+        setAuthError(
+          'Acesso negado. Apenas a conta Google do administrador já cadastrado pode entrar.'
+        );
+      } else {
+        setUser(credential.user);
+        setIsSupervisor(true);
+        setAuthReady(true);
+        setCheckingRole(false);
+      }
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -353,6 +394,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         setAuthError('Não foi possível entrar com o Google. Tente novamente.');
       }
     } finally {
+      handlingGoogleSignInRef.current = false;
       setSigningInGoogle(false);
     }
   };
@@ -361,42 +403,6 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     setFeedback(null);
     setAuthError(null);
     await signOut(auth);
-  };
-
-  const handleCopyUid = async (uid: string) => {
-    try {
-      await navigator.clipboard.writeText(uid);
-      setCopiedUid(true);
-      window.setTimeout(() => setCopiedUid(false), 2000);
-    } catch {
-      // Clipboard API unavailable
-    }
-  };
-
-  const handleAddSupervisor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !isMainAdmin) return;
-    setFeedback(null);
-    setSavingAdmin(true);
-    try {
-      await addSupervisorAdmin(newAdminUid, newAdminName, user.uid);
-      setNewAdminUid('');
-      setNewAdminName('');
-      setFeedback({
-        type: 'success',
-        message: 'Encarregado autorizado com sucesso.',
-      });
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error && err.message && !err.message.startsWith('{')
-            ? err.message
-            : 'Não foi possível autorizar este UID. Verifique os dados informados.',
-      });
-    } finally {
-      setSavingAdmin(false);
-    }
   };
 
   const handleRemoveSupervisor = async (admin: SupervisorAdminRecord) => {
@@ -934,7 +940,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               required
               value={usernameInput}
               onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder="Ex.: denilson.gom"
+              placeholder="Ex.: joao.maria"
               className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
             />
           </div>
@@ -997,59 +1003,29 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     );
   }
 
-  // Signed in, but not yet authorized as supervisor
+  // Fallback guard if a non-authorized session is transiently present while signing out
   if (!isSupervisor) {
-    const displayId = formatSupervisorIdentifier(user.email);
     return (
-      <section className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 max-w-lg mx-auto space-y-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 max-w-md mx-auto space-y-4">
         <div className="flex items-start gap-3">
-          <AlertCircle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+          <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
           <div>
             <h2 className="font-display text-base font-bold text-slate-900">
-              Usuário aguardando liberação
+              Acesso não autorizado
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Você entrou como <span className="font-semibold text-slate-900">{displayId}</span>, mas este usuário ainda precisa ser autorizado pelo administrador para editar escalas.
+              Apenas o administrador já cadastrado pode acessar este painel. O cadastro de novos administradores está desativado no momento.
             </p>
           </div>
         </div>
-
-        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Seu identificador (UID) para liberação
-          </p>
-          <div className="flex items-center justify-between gap-2">
-            <code className="font-mono text-xs text-slate-800 break-all">{user.uid}</code>
-            <button
-              type="button"
-              onClick={() => void handleCopyUid(user.uid)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 shrink-0"
-            >
-              {copiedUid ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  Copiado
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  Copiar UID
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sair e trocar conta
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Voltar para o login
+        </button>
       </section>
     );
   }
@@ -2045,74 +2021,20 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         onFeedback={setFeedback}
       />
 
-      {/* Section 4: Authorized Supervisors Management (Bootstrapped Admin only) */}
+      {/* Section 4: Authorized Supervisors (New Admin Registration Locked) */}
       {isMainAdmin && (
         <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="border-b border-slate-200 px-5 py-4">
-            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-              <UserPlus className="h-4 w-4 text-[#143B63]" />
-              Encarregados Autorizados
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Autorize outros encarregados (como <span className="font-mono text-slate-800">denilson.gom</span>) informando o UID criado no Firebase Console ou exibido no primeiro acesso dele.
-            </p>
-          </div>
-
-          <form
-            onSubmit={handleAddSupervisor}
-            className="border-b border-slate-200 bg-slate-50/70 px-5 py-4"
-          >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-              <div className="sm:col-span-4">
-                <label
-                  htmlFor="new-admin-name"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
-                >
-                  Nome do encarregado
-                </label>
-                <input
-                  id="new-admin-name"
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={newAdminName}
-                  onChange={(e) => setNewAdminName(e.target.value)}
-                  placeholder="Ex.: Denilson"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-                />
-              </div>
-
-              <div className="sm:col-span-6">
-                <label
-                  htmlFor="new-admin-uid"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
-                >
-                  UID do usuário no Firebase Auth
-                </label>
-                <input
-                  id="new-admin-uid"
-                  type="text"
-                  required
-                  maxLength={128}
-                  value={newAdminUid}
-                  onChange={(e) => setNewAdminUid(e.target.value)}
-                  placeholder="Cole o UID do encarregado"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <button
-                  type="submit"
-                  disabled={savingAdmin}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#0F2F50] disabled:opacity-60 transition-colors"
-                >
-                  <Plus className="h-4 w-4" />
-                  {savingAdmin ? 'Salvando...' : 'Autorizar'}
-                </button>
-              </div>
+          <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Lock className="h-4 w-4 text-[#143B63]" />
+                Encarregados Autorizados
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                O cadastro de novos administradores está bloqueado no momento. Apenas contas já cadastradas têm acesso.
+              </p>
             </div>
-          </form>
+          </div>
 
           {admins.length === 0 ? (
             <div className="px-5 py-5 text-xs text-slate-500">

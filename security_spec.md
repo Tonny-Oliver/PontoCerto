@@ -6,7 +6,7 @@
 2. **PII-Free Public Consultation**: Documents in `/schedules/{scheduleId}` strictly forbid PII fields (no email, phone, CPF, or address) via `hasOnly(...)`. Employees may read only documents where `isPublished == true`.
 3. **Immutable Ownership & Timestamps**: `createdAt` must equal `request.time` on creation and never change on update; `updatedAt` must always equal `request.time`; `updatedBy` must always equal `request.auth.uid`.
 4. **Strict ID & Payload Sizing**: Every document ID (`scheduleId`, `adminUid`) must satisfy `isValidId()` (`<= 128` chars, `^[a-zA-Z0-9_\-]+$`). Every string has explicit min/max `.size()` bounds, and `days` is strictly a map with `.size() <= 31`.
-5. **No Self-Assigned Admin Privileges**: Non-bootstrapped users cannot create, update, or delete documents in `/admins/{adminUid}`, nor list `/admins`.
+5. **No New Admin Registration (Locked)**: Creation and updates in `/admins/{adminUid}` are strictly denied (`allow create, update: if false`) for all users until explicitly re-enabled. Existing delegated admins remain readable only by themselves or the bootstrapped admin, and only the bootstrapped admin may list or revoke them.
 6. **Verified Email Requirement**: Spoofed tokens where `email_verified != true` are strictly rejected even if the email string matches the bootstrapped admin.
 
 ## 2. The "Dirty Dozen" Attack Payloads
@@ -23,3 +23,4 @@
 10. **Client-Forged Timestamp**: Verified admin attempts to set `createdAt` or `updatedAt` to a past timestamp instead of `request.time` -> MUST return `PERMISSION_DENIED`.
 11. **Immutable `createdAt` Mutation**: Verified admin attempts to alter `createdAt` during an `update` -> MUST return `PERMISSION_DENIED`.
 12. **Self-Assigned Admin Escalation**: Non-bootstrapped authenticated user attempts to create `/admins/{ownUid}` with `role: 'admin'` -> MUST return `PERMISSION_DENIED`.
+13. **Locked New Admin Creation**: Even the verified bootstrapped admin attempting to create a new `/admins/{newUid}` while admin registration is locked -> MUST return `PERMISSION_DENIED`.
