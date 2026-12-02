@@ -126,3 +126,20 @@ export interface SpreadsheetParseResult {
   warnings: string[];
   error?: string;
 }
+
+export type TeamRotationPattern = 'backward' | 'forward' | 'fixed' | 'monthly_swap' | 'auto';
+
+export interface TeamScheduleRule {
+  teamKey: string;
+  teamName: string;
+  rotationPattern: TeamRotationPattern;
+  fixedSundayOff: boolean;
+  monthlyAltWeekdayA: number; // 0=Dom .. 6=Sáb (Grupo A)
+  monthlyAltWeekdayB: number; // 0=Dom .. 6=Sáb (Grupo B)
+  blockedWeekdays: number[]; // 0=Dom .. 6=Sáb
+  blockedDates: number[]; // 1..31
+  maxOffPerDay: number; // 0 = sem limite
+  incompatiblePairs: string[]; // canonical "normA||normB"
+  existsInDb?: boolean;
+}
+

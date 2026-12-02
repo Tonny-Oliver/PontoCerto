@@ -37,7 +37,7 @@
         },
         "days": {
           "type": "object",
-          "description": "Map of day keys (01..31) to status codes (T, F, FE, FR, A)."
+          "description": "Map of day keys (1..31) to status codes (T, F, BH, FE, FR, A)."
         },
         "isPublished": {
           "type": "boolean",
@@ -102,6 +102,90 @@
         }
       },
       "required": ["displayName", "role", "createdBy", "createdAt"]
+    },
+    "TeamScheduleRule": {
+      "title": "TeamScheduleRule",
+      "description": "Persistent automatic schedule generation rules for a team or group (rotation pattern including 2-group monthly alternating fixed weekdays, fixed Sunday, blocked weekdays/dates, max simultaneous off days, and incompatible employee pairs).",
+      "type": "object",
+      "properties": {
+        "teamKey": {
+          "type": "string",
+          "description": "Deterministic slug matching the document ID.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "teamName": {
+          "type": "string",
+          "description": "Human-readable team or group display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rotationPattern": {
+          "type": "string",
+          "enum": ["backward", "forward", "fixed", "monthly_swap", "auto"],
+          "description": "Weekly or monthly off-day rotation rule across months."
+        },
+        "fixedSundayOff": {
+          "type": "boolean",
+          "description": "Whether Sunday is automatically marked as a fixed day off."
+        },
+        "monthlyAltWeekdayA": {
+          "type": "integer",
+          "description": "Fixed weekday (0=Sun..6=Sat) for Group A in monthly alternating 2-group teams."
+        },
+        "monthlyAltWeekdayB": {
+          "type": "integer",
+          "description": "Fixed weekday (0=Sun..6=Sat) for Group B in monthly alternating 2-group teams."
+        },
+        "blockedWeekdays": {
+          "type": "array",
+          "description": "Weekday indices (0=Sun..6=Sat) where this team is not allowed to take days off (max 7)."
+        },
+        "blockedDates": {
+          "type": "array",
+          "description": "Specific day-of-month numbers (1..31) blocked for days off (max 31)."
+        },
+        "maxOffPerDay": {
+          "type": "integer",
+          "description": "Maximum simultaneous non-Sunday off days allowed per day for this team (0 = unlimited, max 50)."
+        },
+        "incompatiblePairs": {
+          "type": "array",
+          "description": "Pairs of normalized employee names ('nameA||nameB') who cannot be off on the same weekday (max 50)."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the supervisor who created or last updated this rule.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the team rule was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the team rule was last updated."
+        }
+      },
+      "required": [
+        "teamKey",
+        "teamName",
+        "rotationPattern",
+        "fixedSundayOff",
+        "monthlyAltWeekdayA",
+        "monthlyAltWeekdayB",
+        "blockedWeekdays",
+        "blockedDates",
+        "maxOffPerDay",
+        "incompatiblePairs",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -112,6 +196,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/SupervisorAdmin" },
       "description": "Authorized supervisor accounts allowed to create, import, edit, and delete employee schedules."
+    },
+    "/teamRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/TeamScheduleRule" },
+      "description": "Per-team automatic schedule generation rules accessible only to authorized supervisors via direct document ID lookup."
     }
   }
 }

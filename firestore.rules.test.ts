@@ -7,7 +7,7 @@
 export interface DirtyDozenCase {
   id: number;
   name: string;
-  collection: 'schedules' | 'admins';
+  collection: 'schedules' | 'admins' | 'teamRules';
   operation: 'create' | 'update' | 'delete' | 'get' | 'list';
   expected: 'PERMISSION_DENIED';
   auth: { uid: string; email?: string; email_verified?: boolean } | null;
@@ -157,5 +157,45 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     auth: { uid: 'admin-1', email: 'tonny.azin@gmail.com', email_verified: true },
     docId: 'new-admin-uid',
     payload: { displayName: 'New Admin', role: 'admin', createdBy: 'admin-1' },
+  },
+  {
+    id: 14,
+    name: 'Unauthenticated team rule read',
+    collection: 'teamRules',
+    operation: 'get',
+    expected: 'PERMISSION_DENIED',
+    auth: null,
+    docId: 'motoristas',
+  },
+  {
+    id: 15,
+    name: 'Invalid rotationPattern and mismatched teamKey on teamRules',
+    collection: 'teamRules',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'admin-1', email: 'tonny.azin@gmail.com', email_verified: true },
+    docId: 'motoristas',
+    payload: {
+      teamKey: 'other_team',
+      teamName: 'Motoristas',
+      rotationPattern: 'invalid_mode',
+      fixedSundayOff: true,
+      monthlyAltWeekdayA: 1,
+      monthlyAltWeekdayB: 6,
+      blockedWeekdays: [],
+      blockedDates: [],
+      maxOffPerDay: 0,
+      incompatiblePairs: [],
+      updatedBy: 'admin-1',
+    },
+  },
+  {
+    id: 16,
+    name: 'Collection list scraping on teamRules',
+    collection: 'teamRules',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'admin-1', email: 'tonny.azin@gmail.com', email_verified: true },
+    docId: '*',
   },
 ];

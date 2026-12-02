@@ -93,6 +93,73 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTeamRule(data) {
+      return data.keys().hasAll([
+          'teamKey',
+          'teamName',
+          'rotationPattern',
+          'fixedSundayOff',
+          'monthlyAltWeekdayA',
+          'monthlyAltWeekdayB',
+          'blockedWeekdays',
+          'blockedDates',
+          'maxOffPerDay',
+          'incompatiblePairs',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teamKey',
+          'teamName',
+          'rotationPattern',
+          'fixedSundayOff',
+          'monthlyAltWeekdayA',
+          'monthlyAltWeekdayB',
+          'blockedWeekdays',
+          'blockedDates',
+          'maxOffPerDay',
+          'incompatiblePairs',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.teamKey is string
+        && data.teamKey.size() >= 1
+        && data.teamKey.size() <= 80
+        && data.teamKey.matches('^[a-z0-9_]+$')
+        && data.teamName is string
+        && data.teamName.size() >= 1
+        && data.teamName.size() <= 60
+        && data.rotationPattern is string
+        && data.rotationPattern in ['backward', 'forward', 'fixed', 'monthly_swap', 'auto']
+        && data.fixedSundayOff is bool
+        && data.monthlyAltWeekdayA is int
+        && data.monthlyAltWeekdayA >= 0
+        && data.monthlyAltWeekdayA <= 6
+        && data.monthlyAltWeekdayB is int
+        && data.monthlyAltWeekdayB >= 0
+        && data.monthlyAltWeekdayB <= 6
+        && data.blockedWeekdays is list
+        && data.blockedWeekdays.size() <= 7
+        && (data.blockedWeekdays.size() == 0 || (data.blockedWeekdays[0] is int && data.blockedWeekdays[0] >= 0 && data.blockedWeekdays[0] <= 6))
+        && data.blockedDates is list
+        && data.blockedDates.size() <= 31
+        && (data.blockedDates.size() == 0 || (data.blockedDates[0] is int && data.blockedDates[0] >= 1 && data.blockedDates[0] <= 31))
+        && data.maxOffPerDay is int
+        && data.maxOffPerDay >= 0
+        && data.maxOffPerDay <= 50
+        && data.incompatiblePairs is list
+        && data.incompatiblePairs.size() <= 50
+        && (data.incompatiblePairs.size() == 0 || (data.incompatiblePairs[0] is string && data.incompatiblePairs[0].size() >= 5 && data.incompatiblePairs[0].size() <= 170))
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /schedules/{scheduleId} ---
     // Publicly consultable by employees when isPublished == true (contains zero PII).
     // Only authorized supervisors (isAdmin) may create, update, or delete schedules.
@@ -146,6 +213,50 @@ service cloud.firestore {
 
       allow delete: if isBootstrappedAdmin()
         && isValidId(adminUid);
+    }
+
+    // --- Collection: /teamRules/{ruleId} ---
+    // Persistent automatic schedule rules per team/group.
+    // Strictly supervisor-only via direct deterministic document ID (no list queries).
+    match /teamRules/{ruleId} {
+      allow get: if isSignedIn()
+        && isValidId(ruleId)
+        && isAdmin();
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(ruleId)
+        && isValidTeamRule(incoming())
+        && incoming().teamKey == ruleId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(ruleId)
+        && isValidTeamRule(incoming())
+        && incoming().teamKey == existing().teamKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teamName',
+          'rotationPattern',
+          'fixedSundayOff',
+          'monthlyAltWeekdayA',
+          'monthlyAltWeekdayB',
+          'blockedWeekdays',
+          'blockedDates',
+          'maxOffPerDay',
+          'incompatiblePairs',
+          'preserveSpecialCodes',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isSignedIn()
+        && isValidId(ruleId)
+        && isAdmin();
     }
   }
 }

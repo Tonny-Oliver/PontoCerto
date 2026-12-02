@@ -13,7 +13,9 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  Copy,
   Download,
+  Eraser,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -25,7 +27,9 @@ import {
   Pencil,
   Plus,
   Save,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
   Users,
@@ -46,6 +50,7 @@ import {
   ScheduleDayCode,
 } from '../types/schedule';
 import {
+  batchClearSchedulesDays,
   checkIsSupervisor,
   deleteEmployeeSchedule,
   isBootstrappedSupervisor,
@@ -68,10 +73,13 @@ import {
 } from '../utils/scheduleSpreadsheet';
 import { exportScheduleToPdf } from '../utils/schedulePdfExport';
 import { exportIndividualTimecardsToPdf } from '../utils/timecardPdfExport';
+import { getTodayISO } from '../utils/timeRules';
 import { AdminScheduleDashboard } from './AdminScheduleDashboard';
 import { SuperAdminHolidayPanel } from './SuperAdminHolidayPanel';
+import { TeamRulesAndGeneratorPanel } from './TeamRulesAndGeneratorPanel';
 
 const WEEKDAY_LETTERS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
+const WEEKDAY_HEADERS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const TEAM_FILTER_ALL = '__ALL__';
 const TEAM_FILTER_NONE = '__NONE__';
 
@@ -148,6 +156,9 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     days: Record<string, ScheduleDayCode>;
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [showCopyFromPicker, setShowCopyFromPicker] = useState(false);
+  const [copyFromSearch, setCopyFromSearch] = useState('');
+  const [copiedFromNotice, setCopiedFromNotice] = useState<string | null>(null);
 
   // Inline edits map: scheduleId -> updated days map
   const [draftDaysMap, setDraftDaysMap] = useState<
@@ -156,6 +167,9 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmClearFiltered, setConfirmClearFiltered] = useState(false);
+  const [clearingFiltered, setClearingFiltered] = useState(false);
+  const [showTeamRulesModal, setShowTeamRulesModal] = useState(false);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [exportingTimecardsPdf, setExportingTimecardsPdf] = useState<boolean>(false);
 
@@ -167,21 +181,32 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
 
   const isMainAdmin = isBootstrappedSupervisor(user);
   const totalDays = useMemo(() => getDaysInMonth(year, month), [year, month]);
+  const firstWeekday = useMemo(() => new Date(year, month, 1).getDay(), [year, month]);
+  const trailingEmptyDays = useMemo(
+    () => (7 - ((firstWeekday + totalDays) % 7)) % 7,
+    [firstWeekday, totalDays]
+  );
+  const todayISO = getTodayISO();
 
   const monthDaysInfo = useMemo(() => {
+    const monthStr = String(month + 1).padStart(2, '0');
     return Array.from({ length: totalDays }, (_, idx) => {
       const day = idx + 1;
+      const dayStr = String(day).padStart(2, '0');
+      const iso = `${year}-${monthStr}-${dayStr}`;
       const weekday = new Date(year, month, day).getDay();
       return {
         day,
         key: String(day),
-        label: String(day).padStart(2, '0'),
+        label: dayStr,
+        iso,
+        isToday: iso === todayISO,
         weekday,
         weekdayLetter: WEEKDAY_LETTERS[weekday],
         isSunday: weekday === 0,
       };
     });
-  }, [year, month, totalDays]);
+  }, [year, month, totalDays, todayISO]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
@@ -238,9 +263,14 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   useEffect(() => {
     setDraftDaysMap({});
     setConfirmDeleteId(null);
+    setConfirmClearFiltered(false);
     setEditingEmployee(null);
     setTeamFilter(TEAM_FILTER_ALL);
   }, [monthKey]);
+
+  useEffect(() => {
+    setConfirmClearFiltered(false);
+  }, [teamFilter]);
 
   const { teamOptions, unassignedCount, knownGroupNames } = useMemo(() => {
     const counts = new Map<string, number>();
@@ -310,6 +340,19 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   );
 
   const dirtyIds = useMemo(() => Object.keys(draftDaysMap), [draftDaysMap]);
+
+  const copyFromCandidates = useMemo(() => {
+    if (!editingEmployee) return [];
+    const queryNorm = normalizeEmployeeName(copyFromSearch);
+    return schedules.filter((item) => {
+      if (item.id === editingEmployee.id) return false;
+      if (!queryNorm) return true;
+      return (
+        item.normalizedName.includes(queryNorm) ||
+        normalizeEmployeeName(item.department).includes(queryNorm)
+      );
+    });
+  }, [schedules, editingEmployee, copyFromSearch]);
 
   const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -716,6 +759,28 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       shift: schedule.shift,
       days: { ...currentDays },
     });
+    setShowCopyFromPicker(false);
+    setCopyFromSearch('');
+    setCopiedFromNotice(null);
+  };
+
+  const handleCloseEditEmployee = () => {
+    setEditingEmployee(null);
+    setShowCopyFromPicker(false);
+    setCopyFromSearch('');
+    setCopiedFromNotice(null);
+  };
+
+  const handleCopyScheduleFromEmployee = (source: EmployeeScheduleRecord) => {
+    const sourceDays = draftDaysMap[source.id] ?? source.days;
+    const copiedDays: Record<string, ScheduleDayCode> = {};
+    for (let d = 1; d <= totalDays; d++) {
+      copiedDays[String(d)] = sourceDays[String(d)] || 'T';
+    }
+    setEditingEmployee((prev) => (prev ? { ...prev, days: copiedDays } : prev));
+    setShowCopyFromPicker(false);
+    setCopyFromSearch('');
+    setCopiedFromNotice(source.employeeName);
   };
 
   const handleToggleEditModalDay = (dayKey: string) => {
@@ -888,6 +953,58 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       });
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleClearFilteredSchedules = async () => {
+    if (!user || filteredSchedules.length === 0 || clearingFiltered) return;
+
+    setClearingFiltered(true);
+    setFeedback(null);
+    try {
+      const targetIds = new Set(filteredSchedules.map((s) => s.id));
+      const hadDraftChanges = filteredSchedules.some((s) => Boolean(draftDaysMap[s.id]));
+
+      const { updatedCount } = await batchClearSchedulesDays({
+        schedules: filteredSchedules,
+        totalDaysInMonth: totalDays,
+        uid: user.uid,
+      });
+
+      if (hadDraftChanges) {
+        setDraftDaysMap((prev) => {
+          const next = { ...prev };
+          for (const id of targetIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+
+      setConfirmClearFiltered(false);
+
+      const scopeSuffix = activeTeamFilterLabel ? ` (${activeTeamFilterLabel})` : '';
+      if (updatedCount > 0 || hadDraftChanges) {
+        const affectedCount = Math.max(updatedCount, hadDraftChanges ? filteredSchedules.length : 0);
+        setFeedback({
+          type: 'success',
+          message: `Folgas e dias limpos para ${affectedCount} ${
+            affectedCount === 1 ? 'colaborador' : 'colaboradores'
+          }${scopeSuffix} em ${monthTitle}.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message: `A escala exibida${scopeSuffix} já estava limpa em ${monthTitle}.`,
+        });
+      }
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Não foi possível limpar os dias da escala. Verifique sua conexão e tente novamente.',
+      });
+    } finally {
+      setClearingFiltered(false);
     }
   };
 
@@ -1776,51 +1893,110 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           </div>
         </form>
 
-        {/* Admin-only Team Filter Bar */}
-        {!loadingSchedules && schedules.length > 0 && teamOptions.length > 0 && (
+        {/* Admin-only Team Filter & Schedule Actions Bar */}
+        {!loadingSchedules && schedules.length > 0 && (
           <div className="border-b border-slate-200 bg-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <label
-                htmlFor="admin-team-filter"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700"
-              >
-                <Filter className="h-3.5 w-3.5 text-[#143B63]" />
-                Filtrar por equipe:
-              </label>
-              <select
-                id="admin-team-filter"
-                value={teamFilter}
-                onChange={(e) => setTeamFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-              >
-                <option value={TEAM_FILTER_ALL}>
-                  Todas as equipes ({schedules.length})
-                </option>
-                {teamOptions.map((team) => (
-                  <option key={team.name} value={team.name}>
-                    {team.name} ({team.count})
-                  </option>
-                ))}
-                {unassignedCount > 0 && (
-                  <option value={TEAM_FILTER_NONE}>
-                    Sem equipe ({unassignedCount})
-                  </option>
-                )}
-              </select>
+              {teamOptions.length > 0 && (
+                <>
+                  <label
+                    htmlFor="admin-team-filter"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                  >
+                    <Filter className="h-3.5 w-3.5 text-[#143B63]" />
+                    Filtrar por equipe:
+                  </label>
+                  <select
+                    id="admin-team-filter"
+                    value={teamFilter}
+                    onChange={(e) => setTeamFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                  >
+                    <option value={TEAM_FILTER_ALL}>
+                      Todas as equipes ({schedules.length})
+                    </option>
+                    {teamOptions.map((team) => (
+                      <option key={team.name} value={team.name}>
+                        {team.name} ({team.count})
+                      </option>
+                    ))}
+                    {unassignedCount > 0 && (
+                      <option value={TEAM_FILTER_NONE}>
+                        Sem equipe ({unassignedCount})
+                      </option>
+                    )}
+                  </select>
+                  {teamFilter !== TEAM_FILTER_ALL && (
+                    <button
+                      type="button"
+                      onClick={() => setTeamFilter(TEAM_FILTER_ALL)}
+                      className="text-xs font-medium text-[#143B63] hover:underline"
+                    >
+                      Limpar filtro
+                    </button>
+                  )}
+                </>
+              )}
               {teamFilter !== TEAM_FILTER_ALL && (
-                <button
-                  type="button"
-                  onClick={() => setTeamFilter(TEAM_FILTER_ALL)}
-                  className="text-xs font-medium text-[#143B63] hover:underline"
-                >
-                  Limpar filtro
-                </button>
+                <span className="text-xs text-slate-500">
+                  Exibindo {filteredSchedules.length} de {schedules.length} colaboradores
+                </span>
               )}
             </div>
-            {teamFilter !== TEAM_FILTER_ALL && (
-              <span className="text-xs text-slate-500">
-                Exibindo {filteredSchedules.length} de {schedules.length} colaboradores
-              </span>
+
+            {filteredSchedules.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {!confirmClearFiltered && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTeamRulesModal(true)}
+                    title="Editar regras desta equipe e gerar a escala automática do próximo mês"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#143B63] transition-colors"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[#143B63]" />
+                    Regras e Próximo Mês
+                  </button>
+                )}
+                {confirmClearFiltered ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs">
+                    <span className="font-medium text-rose-900">
+                      Limpar folgas e dias de {filteredSchedules.length}{' '}
+                      {filteredSchedules.length === 1 ? 'colaborador' : 'colaboradores'}
+                      {activeTeamFilterLabel ? ` (${activeTeamFilterLabel})` : ''}?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clearingFiltered}
+                      onClick={() => void handleClearFilteredSchedules()}
+                      className="rounded bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 transition-colors"
+                    >
+                      {clearingFiltered ? 'Limpando...' : 'Confirmar'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingFiltered}
+                      onClick={() => setConfirmClearFiltered(false)}
+                      className="rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearFiltered(true)}
+                    title={
+                      activeTeamFilterLabel
+                        ? `Limpar folgas e dias marcados da equipe "${activeTeamFilterLabel}"`
+                        : 'Limpar folgas e dias marcados de todos os colaboradores exibidos'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    Limpar
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1990,6 +2166,24 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         )}
       </section>
 
+      {/* Team Rules & Smart Next-Month Schedule Modal */}
+      <TeamRulesAndGeneratorPanel
+        isOpen={showTeamRulesModal}
+        onClose={() => setShowTeamRulesModal(false)}
+        year={year}
+        month={month}
+        monthTitle={monthTitle}
+        schedules={schedules}
+        draftDaysMap={draftDaysMap}
+        loadingSchedules={loadingSchedules}
+        teamOptions={teamOptions}
+        unassignedCount={unassignedCount}
+        activeTeamFilter={teamFilter}
+        uid={user.uid}
+        onSelectMonth={onSelectMonth}
+        onFeedback={setFeedback}
+      />
+
       {/* Section 3: Batch Holiday Adjustment (All Authorized Admins) */}
       <SuperAdminHolidayPanel
         year={year}
@@ -2073,7 +2267,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           aria-modal="true"
           aria-labelledby="edit-employee-modal-title"
         >
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
+          <div className="w-full max-w-3xl rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
               <div>
                 <h3
@@ -2083,12 +2277,12 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                   Editar Funcionário — {monthTitle}
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Atualize os dados cadastrais ou clique nos dias abaixo para ajustar a escala.
+                  Atualize os dados cadastrais ou clique nos dias do calendário abaixo para ajustar a escala.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setEditingEmployee(null)}
+                onClick={handleCloseEditEmployee}
                 aria-label="Fechar janela de edição"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
@@ -2172,44 +2366,200 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
 
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-700">
-                      Dias do mês (clique para alternar)
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
+                      Calendário de {monthTitle} (clique no dia para alternar)
                     </span>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
-                      {SCHEDULE_CODE_CYCLE.map((code) => {
-                        const meta = SCHEDULE_DAY_META[code];
-                        return (
-                          <span key={code} className="inline-flex items-center gap-1">
-                            <span className={`h-2 w-2 rounded-xs ${meta.legendDotClass}`} />
-                            <strong className="font-mono text-slate-900">{code}</strong>
-                            <span>{meta.label}</span>
-                          </span>
-                        );
-                      })}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {schedules.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCopyFromPicker((prev) => !prev);
+                            setCopyFromSearch('');
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            showCopyFromPicker
+                              ? 'border-[#143B63] bg-[#143B63] text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#143B63]'
+                          }`}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          Copiar de
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {monthDaysInfo.map((d) => {
-                      const code: ScheduleDayCode = editingEmployee.days[d.key] || 'T';
+                  {/* Copy From Searchable Picker */}
+                  {showCopyFromPicker && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          Copiar escala de outro colaborador ({monthTitle})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCopyFromPicker(false);
+                            setCopyFromSearch('');
+                          }}
+                          aria-label="Fechar busca de cópia"
+                          className="text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          autoFocus
+                          value={copyFromSearch}
+                          onChange={(e) => setCopyFromSearch(e.target.value)}
+                          placeholder="Pesquisar colaborador por nome ou equipe..."
+                          className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                        />
+                      </div>
+
+                      {copyFromCandidates.length === 0 ? (
+                        <p className="py-2 text-center text-xs text-slate-500">
+                          Nenhum outro colaborador encontrado para "{copyFromSearch}".
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white max-h-44 overflow-y-auto">
+                          {copyFromCandidates.map((cand) => {
+                            const candDays = draftDaysMap[cand.id] ?? cand.days;
+                            let offCount = 0;
+                            for (let d = 1; d <= totalDays; d++) {
+                              if (candDays[String(d)] === 'F') offCount++;
+                            }
+                            return (
+                              <button
+                                key={cand.id}
+                                type="button"
+                                onClick={() => handleCopyScheduleFromEmployee(cand)}
+                                className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 truncate">
+                                    {cand.employeeName}
+                                  </p>
+                                  {(cand.department || cand.shift) && (
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {[cand.department, cand.shift].filter(Boolean).join(' · ')}
+                                    </p>
+                                  )}
+                                </div>
+                                <span className="shrink-0 text-[11px] font-medium text-[#143B63]">
+                                  {offCount} folgas · Copiar
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {copiedFromNotice && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                        Escala copiada de <strong>{copiedFromNotice}</strong>. Ajuste se precisar e clique em Salvar alterações.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCopiedFromNotice(null)}
+                        aria-label="Fechar aviso de cópia"
+                        className="text-emerald-700 opacity-70 hover:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                    {SCHEDULE_CODE_CYCLE.map((code) => {
                       const meta = SCHEDULE_DAY_META[code];
                       return (
-                        <button
-                          key={d.key}
-                          type="button"
-                          onClick={() => handleToggleEditModalDay(d.key)}
-                          title={`Dia ${d.label}: ${meta.label}`}
-                          className={`rounded-lg border px-1.5 py-2 text-center transition-colors ${meta.matrixBtnClass}`}
-                        >
-                          <div className="text-[10px] opacity-75 leading-none">
-                            {d.weekdayLetter} · {d.label}
-                          </div>
-                          <div className="mt-1 font-mono text-xs font-bold leading-none">
-                            {code}
-                          </div>
-                        </button>
+                        <span key={code} className="inline-flex items-center gap-1">
+                          <span className={`h-2 w-2 rounded-xs ${meta.legendDotClass}`} />
+                          <strong className="font-mono text-slate-900">{code}</strong>
+                          <span>{meta.label}</span>
+                        </span>
                       );
                     })}
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                    <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80 text-center text-xs font-semibold text-slate-600">
+                      {WEEKDAY_HEADERS.map((wd) => (
+                        <div key={wd} className="py-2">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-px bg-slate-200">
+                      {Array.from({ length: firstWeekday }).map((_, idx) => (
+                        <div
+                          key={`edit-empty-start-${idx}`}
+                          className="min-h-14 sm:min-h-[4.5rem] bg-slate-50/70 p-1.5 sm:p-2"
+                        />
+                      ))}
+
+                      {monthDaysInfo.map((d) => {
+                        const code: ScheduleDayCode = editingEmployee.days[d.key] || 'T';
+                        const meta = SCHEDULE_DAY_META[code];
+                        return (
+                          <button
+                            key={d.key}
+                            type="button"
+                            onClick={() => handleToggleEditModalDay(d.key)}
+                            title={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label} — clique para alternar`}
+                            className={`min-h-14 sm:min-h-[4.5rem] p-1.5 sm:p-2 flex flex-col justify-between text-left transition-colors hover:brightness-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#143B63] ${
+                              meta.cellBg
+                            } ${d.isToday ? 'ring-2 ring-inset ring-[#143B63]' : ''}`}
+                          >
+                            <div className="flex items-center justify-between gap-0.5 w-full">
+                              <span
+                                className={`font-mono text-xs font-semibold tabular-nums ${
+                                  d.isToday ? 'text-[#143B63]' : 'text-slate-900'
+                                }`}
+                              >
+                                {d.label}
+                              </span>
+                              {d.isToday && (
+                                <span className="hidden sm:inline text-[10px] font-semibold tracking-wide text-[#143B63]">
+                                  Hoje
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-1.5">
+                              <span
+                                className={`inline-block text-[10px] sm:text-[11px] leading-tight ${meta.badgeClass}`}
+                              >
+                                <span className="sm:hidden">{meta.shortLabel}</span>
+                                <span className="hidden sm:inline">
+                                  {code === 'BH' ? 'BH' : meta.label}
+                                </span>
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+
+                      {Array.from({ length: trailingEmptyDays }).map((_, idx) => (
+                        <div
+                          key={`edit-empty-end-${idx}`}
+                          className="min-h-14 sm:min-h-[4.5rem] bg-slate-50/70 p-1.5 sm:p-2"
+                        />
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2217,7 +2567,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
                 <button
                   type="button"
-                  onClick={() => setEditingEmployee(null)}
+                  onClick={handleCloseEditEmployee}
                   className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
                 >
                   Cancelar

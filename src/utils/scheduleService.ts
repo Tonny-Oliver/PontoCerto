@@ -2,6 +2,7 @@ import { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -24,12 +25,15 @@ import {
   ParsedMonthBlock,
   ParsedSpreadsheetRow,
   ScheduleDayCode,
+  TeamRotationPattern,
+  TeamScheduleRule,
 } from '../types/schedule';
 import {
   buildScheduleDocId,
   normalizeEmployeeName,
   sanitizeField,
 } from './scheduleSpreadsheet';
+import { buildTeamRuleKey, createDefaultTeamRule } from './smartScheduleGenerator';
 
 export interface SupervisorAdminRecord {
   id: string;
@@ -303,10 +307,51 @@ export async function publishMultiMonthSchedules(
   }
 
   // Deduplicate by docId across tabs so Firestore writeBatch never writes the same doc twice
-  const dedupedOpsMap = new Map<string, { monthKey: string; row: ParsedSpreadsheetRow }>();
+  const VALID_CODES = new Set<ScheduleDayCode>(['T', 'F', 'BH', 'FE', 'FR', 'A']);
+  const dedupedOpsMap = new Map<
+    string,
+    {
+      monthKey: string;
+      docId: string;
+      employeeName: string;
+      normalizedName: string;
+      department: string;
+      shift: string;
+      days: Record<string, ScheduleDayCode>;
+    }
+  >();
+
   for (const block of activeBlocks) {
     for (const row of block.rows) {
-      dedupedOpsMap.set(row.docId, { monthKey: block.monthKey, row });
+      const employeeName = sanitizeField(row.employeeName, 80);
+      const normalizedName = normalizeEmployeeName(employeeName || row.normalizedName);
+      if (employeeName.length < 2 || normalizedName.length < 2) {
+        continue;
+      }
+      const department = sanitizeField(row.department || '', 60);
+      const shift = sanitizeField(row.shift || '', 40);
+      const docId =
+        row.docId && VALID_ID_REGEX.test(row.docId)
+          ? row.docId
+          : buildScheduleDocId(block.monthKey, employeeName);
+
+      const safeDays: Record<string, ScheduleDayCode> = {};
+      for (const [k, v] of Object.entries(row.days || {})) {
+        const dayNum = Number(k);
+        if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) {
+          safeDays[String(dayNum)] = VALID_CODES.has(v) ? v : 'T';
+        }
+      }
+
+      dedupedOpsMap.set(docId, {
+        monthKey: block.monthKey,
+        docId,
+        employeeName,
+        normalizedName,
+        department,
+        shift,
+        days: safeDays,
+      });
     }
   }
   const allOperations = Array.from(dedupedOpsMap.values());
@@ -317,27 +362,27 @@ export async function publishMultiMonthSchedules(
       const chunk = allOperations.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
 
-      for (const { monthKey, row } of chunk) {
-        const ref = doc(db, 'schedules', row.docId);
-        if (existingIds.has(row.docId)) {
+      for (const op of chunk) {
+        const ref = doc(db, 'schedules', op.docId);
+        if (existingIds.has(op.docId)) {
           batch.update(ref, {
-            employeeName: row.employeeName,
-            normalizedName: row.normalizedName,
-            department: row.department,
-            shift: row.shift,
-            days: row.days,
+            employeeName: op.employeeName,
+            normalizedName: op.normalizedName,
+            department: op.department,
+            shift: op.shift,
+            days: op.days,
             isPublished: true,
             updatedBy: uid,
             updatedAt: serverTimestamp(),
           });
         } else {
           batch.set(ref, {
-            monthKey,
-            employeeName: row.employeeName,
-            normalizedName: row.normalizedName,
-            department: row.department,
-            shift: row.shift,
-            days: row.days,
+            monthKey: op.monthKey,
+            employeeName: op.employeeName,
+            normalizedName: op.normalizedName,
+            department: op.department,
+            shift: op.shift,
+            days: op.days,
             isPublished: true,
             updatedBy: uid,
             createdAt: serverTimestamp(),
@@ -495,11 +540,270 @@ export async function batchAdjustHolidayForSchedules({
   }
 }
 
+export interface BatchClearSchedulesInput {
+  schedules: EmployeeScheduleRecord[];
+  totalDaysInMonth: number;
+  uid: string;
+}
+
+export interface BatchClearSchedulesResult {
+  updatedCount: number;
+  clearedDays: Record<string, ScheduleDayCode>;
+}
+
+export async function batchClearSchedulesDays({
+  schedules,
+  totalDaysInMonth,
+  uid,
+}: BatchClearSchedulesInput): Promise<BatchClearSchedulesResult> {
+  const maxDays = Math.min(31, Math.max(1, totalDaysInMonth));
+  const clearedDays: Record<string, ScheduleDayCode> = {};
+  for (let d = 1; d <= maxDays; d++) {
+    clearedDays[String(d)] = 'T';
+  }
+
+  if (schedules.length === 0) {
+    return { updatedCount: 0, clearedDays };
+  }
+
+  const pendingIds: string[] = [];
+  for (const schedule of schedules) {
+    const entries = Object.entries(schedule.days);
+    const hasNonWorkOrMismatch =
+      entries.length !== maxDays ||
+      entries.some(([k, v]) => {
+        const dayNum = Number(k);
+        return !Number.isInteger(dayNum) || dayNum < 1 || dayNum > maxDays || v !== 'T';
+      });
+    if (hasNonWorkOrMismatch) {
+      pendingIds.push(schedule.id);
+    }
+  }
+
+  if (pendingIds.length === 0) {
+    return { updatedCount: 0, clearedDays };
+  }
+
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < pendingIds.length; i += CHUNK_SIZE) {
+      const chunk = pendingIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+
+      for (const scheduleId of chunk) {
+        const ref = doc(db, 'schedules', scheduleId);
+        batch.update(ref, {
+          days: clearedDays,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    }
+
+    return {
+      updatedCount: pendingIds.length,
+      clearedDays,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'schedules/batch_clear_days');
+  }
+}
+
 export async function deleteEmployeeSchedule(scheduleId: string): Promise<void> {
   const ref = doc(db, 'schedules', scheduleId);
   try {
     await deleteDoc(ref);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `schedules/${scheduleId}`);
+  }
+}
+
+const VALID_ROTATION_PATTERNS = new Set<TeamRotationPattern>([
+  'backward',
+  'forward',
+  'fixed',
+  'monthly_swap',
+  'auto',
+]);
+
+export async function getTeamScheduleRule(
+  teamScope: string,
+  teamDisplayName: string
+): Promise<TeamScheduleRule> {
+  const teamKey = buildTeamRuleKey(teamScope);
+  const fallback = createDefaultTeamRule(teamKey, teamDisplayName);
+  const ref = doc(db, 'teamRules', teamKey);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return fallback;
+    }
+    const data = snap.data();
+    const rawPattern = String(data.rotationPattern ?? 'backward') as TeamRotationPattern;
+    const rotationPattern: TeamRotationPattern = VALID_ROTATION_PATTERNS.has(rawPattern)
+      ? rawPattern
+      : 'backward';
+
+    const rawWdA = Number(data.monthlyAltWeekdayA ?? 1);
+    const monthlyAltWeekdayA =
+      Number.isInteger(rawWdA) && rawWdA >= 0 && rawWdA <= 6 ? rawWdA : 1;
+
+    const rawWdB = Number(data.monthlyAltWeekdayB ?? 6);
+    const monthlyAltWeekdayB =
+      Number.isInteger(rawWdB) && rawWdB >= 0 && rawWdB <= 6 ? rawWdB : 6;
+
+    const blockedWeekdays = Array.isArray(data.blockedWeekdays)
+      ? Array.from(
+          new Set(
+            data.blockedWeekdays
+              .map((n: unknown) => Number(n))
+              .filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6)
+          )
+        ).slice(0, 7)
+      : [];
+
+    const blockedDates = Array.isArray(data.blockedDates)
+      ? Array.from(
+          new Set(
+            data.blockedDates
+              .map((n: unknown) => Number(n))
+              .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= 31)
+          )
+        ).slice(0, 31)
+      : [];
+
+    const maxOffRaw = Number(data.maxOffPerDay ?? 0);
+    const maxOffPerDay =
+      Number.isInteger(maxOffRaw) && maxOffRaw >= 0 && maxOffRaw <= 50 ? maxOffRaw : 0;
+
+    const incompatiblePairs = Array.isArray(data.incompatiblePairs)
+      ? data.incompatiblePairs
+          .filter((p: unknown): p is string => typeof p === 'string' && p.length >= 5 && p.length <= 170)
+          .slice(0, 50)
+      : [];
+
+    return {
+      teamKey,
+      teamName: sanitizeField(String(data.teamName ?? teamDisplayName), 60) || fallback.teamName,
+      rotationPattern,
+      fixedSundayOff: Boolean(data.fixedSundayOff ?? true),
+      monthlyAltWeekdayA,
+      monthlyAltWeekdayB,
+      blockedWeekdays,
+      blockedDates,
+      maxOffPerDay,
+      incompatiblePairs,
+      existsInDb: true,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `teamRules/${teamKey}`);
+  }
+}
+
+export async function saveTeamScheduleRule(
+  rule: TeamScheduleRule,
+  uid: string
+): Promise<TeamScheduleRule> {
+  const teamKey = buildTeamRuleKey(rule.teamKey || rule.teamName);
+  const teamName = sanitizeField(rule.teamName || 'Todas as equipes', 60) || 'Todas as equipes';
+  const rotationPattern: TeamRotationPattern = VALID_ROTATION_PATTERNS.has(rule.rotationPattern)
+    ? rule.rotationPattern
+    : 'backward';
+
+  const monthlyAltWeekdayA = Math.min(6, Math.max(0, Math.trunc(Number(rule.monthlyAltWeekdayA) ?? 1)));
+  const monthlyAltWeekdayB = Math.min(6, Math.max(0, Math.trunc(Number(rule.monthlyAltWeekdayB) ?? 6)));
+
+  const blockedWeekdays = Array.from(
+    new Set(
+      rule.blockedWeekdays
+        .map((n) => Math.trunc(n))
+        .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+    )
+  )
+    .sort((a, b) => a - b)
+    .slice(0, 7);
+
+  const blockedDates = Array.from(
+    new Set(
+      rule.blockedDates
+        .map((n) => Math.trunc(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 31)
+    )
+  )
+    .sort((a, b) => a - b)
+    .slice(0, 31);
+
+  const maxOffPerDay = Math.min(50, Math.max(0, Math.trunc(Number(rule.maxOffPerDay) || 0)));
+
+  const incompatiblePairs = Array.from(
+    new Set(
+      rule.incompatiblePairs
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 5 && p.length <= 170 && p.includes('||'))
+    )
+  ).slice(0, 50);
+
+  const ref = doc(db, 'teamRules', teamKey);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const updatePayload: Record<string, unknown> = {
+        teamName,
+        rotationPattern,
+        fixedSundayOff: Boolean(rule.fixedSundayOff),
+        monthlyAltWeekdayA,
+        monthlyAltWeekdayB,
+        blockedWeekdays,
+        blockedDates,
+        maxOffPerDay,
+        incompatiblePairs,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if ('preserveSpecialCodes' in existingSnap.data()) {
+        updatePayload.preserveSpecialCodes = deleteField();
+      }
+      await updateDoc(ref, updatePayload);
+    } else {
+      await setDoc(ref, {
+        teamKey,
+        teamName,
+        rotationPattern,
+        fixedSundayOff: Boolean(rule.fixedSundayOff),
+        monthlyAltWeekdayA,
+        monthlyAltWeekdayB,
+        blockedWeekdays,
+        blockedDates,
+        maxOffPerDay,
+        incompatiblePairs,
+        updatedBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return {
+      teamKey,
+      teamName,
+      rotationPattern,
+      fixedSundayOff: Boolean(rule.fixedSundayOff),
+      monthlyAltWeekdayA,
+      monthlyAltWeekdayB,
+      blockedWeekdays,
+      blockedDates,
+      maxOffPerDay,
+      incompatiblePairs,
+      existsInDb: true,
+    };
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      rule.existsInDb ? OperationType.UPDATE : OperationType.CREATE,
+      `teamRules/${teamKey}`
+    );
   }
 }
