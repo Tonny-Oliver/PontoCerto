@@ -1793,7 +1793,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               Nenhum colaborador encontrado para "{employeeSearch}".
             </div>
           ) : (
-            <div className="overflow-auto max-h-[calc(100vh-195px)] min-h-[280px]">
+            <div className="overflow-auto max-h-[calc(100vh-230px)] min-h-[280px]">
               <table className="w-full border-collapse text-[11px]">
                 <thead className="sticky top-0 z-20">
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
@@ -2050,6 +2050,9 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               </table>
             </div>
           )}
+
+          {/* Small footer space below the schedule table */}
+          <div className="h-7 border-t border-slate-200 bg-slate-50/70" aria-hidden="true" />
         </section>
       )}
 

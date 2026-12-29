@@ -134,7 +134,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
       <main
         className={`mx-auto w-full flex-1 ${
           isDenseScheduleMode
-            ? 'max-w-none px-3 py-2.5 sm:px-4 sm:py-3 space-y-2.5'
+            ? 'max-w-none px-3 pt-2.5 pb-5 sm:px-4 sm:pt-3 sm:pb-6 space-y-2.5'
             : 'max-w-6xl px-4 py-6 sm:px-6 sm:py-8 space-y-6'
         }`}
       >
