@@ -181,7 +181,7 @@ export async function exportScheduleToPdf({
 
     rowCodesMatrix.push(codes);
 
-    const subtitle = [emp.department, emp.shift].filter(Boolean).join(' · ');
+    const subtitle = emp.department.trim();
     const nameCell = subtitle ? `${emp.employeeName}\n${subtitle}` : emp.employeeName;
 
     return [nameCell, ...dayCells];

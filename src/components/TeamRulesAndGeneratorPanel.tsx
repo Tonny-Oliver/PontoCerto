@@ -16,12 +16,12 @@ import {
 import {
   EmployeeScheduleRecord,
   ParsedMonthBlock,
-  SCHEDULE_CODE_CYCLE,
   SCHEDULE_DAY_META,
   ScheduleDayCode,
   TeamRotationPattern,
   TeamScheduleRule,
 } from '../types/schedule';
+import { DayStatusPicker } from './DayStatusPicker';
 import {
   getTeamScheduleRule,
   publishMultiMonthSchedules,
@@ -587,15 +587,10 @@ export const TeamRulesAndGeneratorPanel: React.FC<TeamRulesAndGeneratorPanelProp
     }
   };
 
-  const handleCyclePreviewCell = (docId: string, dayKey: string) => {
+  const handleSetPreviewCell = (docId: string, dayKey: string, nextCode: ScheduleDayCode) => {
     setPreviewRows((prev) =>
       prev.map((row) => {
         if (row.docId !== docId) return row;
-        const current = row.days[dayKey] || 'T';
-        const nextCode =
-          SCHEDULE_CODE_CYCLE[
-            (SCHEDULE_CODE_CYCLE.indexOf(current) + 1) % SCHEDULE_CODE_CYCLE.length
-          ];
         const nextDays = { ...row.days, [dayKey]: nextCode };
         let offCount = 0;
         let specialCount = 0;
@@ -644,7 +639,7 @@ export const TeamRulesAndGeneratorPanel: React.FC<TeamRulesAndGeneratorPanelProp
           employeeName: row.employeeName,
           normalizedName: row.normalizedName,
           department: row.department,
-          shift: row.shift,
+          shift: '',
           days: row.days,
           offCount: row.offCount,
           specialCount: row.specialCount,
@@ -1466,14 +1461,15 @@ export const TeamRulesAndGeneratorPanel: React.FC<TeamRulesAndGeneratorPanelProp
                                     d.isSunday ? 'bg-slate-50/60' : ''
                                   }`}
                                 >
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCyclePreviewCell(row.docId, d.key)}
-                                    title={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label} — clique para ajustar`}
-                                    className={`h-6 w-6 rounded border font-mono text-[10px] font-semibold transition-colors ${meta.matrixBtnClass}`}
-                                  >
-                                    {code}
-                                  </button>
+                                  <DayStatusPicker
+                                    variant="matrix-sm"
+                                    value={code}
+                                    onChange={(nextCode) =>
+                                      handleSetPreviewCell(row.docId, d.key, nextCode)
+                                    }
+                                    title={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label}`}
+                                    ariaLabel={`Dia ${d.label} de ${row.employeeName}: ${meta.label}`}
+                                  />
                                 </td>
                               );
                             })}

@@ -898,7 +898,7 @@ export async function parseScheduleSpreadsheet(
           const rowDepartment =
             deptCol !== -1 ? sanitizeField(String(row[deptCol] ?? ''), 60) : '';
           const department = rowDepartment || defaultDepartment;
-          const shift = shiftCol !== -1 ? sanitizeField(String(row[shiftCol] ?? ''), 40) : '';
+          const shift = '';
 
           const days: Record<string, ScheduleDayCode> = {};
           let offCount = 0;

@@ -10,9 +10,12 @@ import {
 } from 'firebase/auth';
 import {
   AlertCircle,
+  ArrowDownAZ,
+  BarChart3,
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   Eraser,
@@ -21,6 +24,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  GripVertical,
   Layers,
   Lock,
   LogOut,
@@ -45,7 +49,6 @@ import {
   EmployeeScheduleRecord,
   ParsedMonthBlock,
   ParsedSheetResult,
-  SCHEDULE_CODE_CYCLE,
   SCHEDULE_DAY_META,
   ScheduleDayCode,
 } from '../types/schedule';
@@ -75,6 +78,7 @@ import { exportScheduleToPdf } from '../utils/schedulePdfExport';
 import { exportIndividualTimecardsToPdf } from '../utils/timecardPdfExport';
 import { getTodayISO } from '../utils/timeRules';
 import { AdminScheduleDashboard } from './AdminScheduleDashboard';
+import { DayStatusPicker } from './DayStatusPicker';
 import { SuperAdminHolidayPanel } from './SuperAdminHolidayPanel';
 import { TeamRulesAndGeneratorPanel } from './TeamRulesAndGeneratorPanel';
 
@@ -82,6 +86,33 @@ const WEEKDAY_LETTERS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 const WEEKDAY_HEADERS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const TEAM_FILTER_ALL = '__ALL__';
 const TEAM_FILTER_NONE = '__NONE__';
+const STORAGE_ESCALA_ORDER_KEY = 'pontocerto_admin_escala_order_v1';
+
+type AdminTab = 'schedule' | 'holidays' | 'import' | 'dashboard' | 'admins';
+
+function loadSavedEscalaOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ESCALA_ORDER_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveEscalaOrder(order: string[]): void {
+  try {
+    if (order.length === 0) {
+      localStorage.removeItem(STORAGE_ESCALA_ORDER_KEY);
+    } else {
+      localStorage.setItem(STORAGE_ESCALA_ORDER_KEY, JSON.stringify(order));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface SupervisorSchedulePanelProps {
   year: number;
@@ -92,6 +123,7 @@ interface SupervisorSchedulePanelProps {
   loadingSchedules: boolean;
   onSelectEmployeePreview: (normalizedName: string) => void;
   onSelectMonth?: (year: number, monthZeroBased: number) => void;
+  onDenseScheduleModeChange?: (dense: boolean) => void;
 }
 
 export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = ({
@@ -103,6 +135,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   loadingSchedules,
   onSelectEmployeePreview,
   onSelectMonth,
+  onDenseScheduleModeChange,
 }) => {
   const [user, setUser] = useState<User | null>(auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
@@ -137,13 +170,28 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const [parseError, setParseError] = useState<string | null>(null);
   const [publishingImport, setPublishingImport] = useState(false);
 
-  // Admin-only team filter state
+  // Admin workspace navigation & compact toolbar controls
+  const [activeTab, setActiveTab] = useState<AdminTab>('schedule');
   const [teamFilter, setTeamFilter] = useState<string>(TEAM_FILTER_ALL);
+  const [employeeSearch, setEmployeeSearch] = useState<string>('');
+  const [showAddEmployee, setShowAddEmployee] = useState<boolean>(false);
+  const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Escala-only custom drag-and-drop row order (defaults to alphabetical A–Z)
+  const [customEscalaOrder, setCustomEscalaOrder] = useState<string[]>(() =>
+    loadSavedEscalaOrder()
+  );
+  const [draggingName, setDraggingName] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    normalizedName: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const allowRowDragRef = useRef<boolean>(false);
 
   // Manual add form state
   const [newName, setNewName] = useState('');
   const [newDepartment, setNewDepartment] = useState('');
-  const [newShift, setNewShift] = useState('');
   const [addingEmployee, setAddingEmployee] = useState(false);
 
   // Edit employee modal state
@@ -152,7 +200,6 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     monthKey: string;
     employeeName: string;
     department: string;
-    shift: string;
     days: Record<string, ScheduleDayCode>;
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -272,6 +319,40 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     setConfirmClearFiltered(false);
   }, [teamFilter]);
 
+  useEffect(() => {
+    const dense = Boolean(user && isSupervisor && activeTab === 'schedule');
+    onDenseScheduleModeChange?.(dense);
+    return () => {
+      onDenseScheduleModeChange?.(false);
+    };
+  }, [user, isSupervisor, activeTab, onDenseScheduleModeChange]);
+
+  useEffect(() => {
+    saveEscalaOrder(customEscalaOrder);
+  }, [customEscalaOrder]);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        event.target instanceof Node &&
+        !exportMenuRef.current.contains(event.target)
+      ) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowExportMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [showExportMenu]);
+
   const { teamOptions, unassignedCount, knownGroupNames } = useMemo(() => {
     const counts = new Map<string, number>();
     let unassigned = 0;
@@ -320,12 +401,116 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   }, [teamFilter, teamOptions, unassignedCount]);
 
   const filteredSchedules = useMemo(() => {
-    if (teamFilter === TEAM_FILTER_ALL) return schedules;
-    if (teamFilter === TEAM_FILTER_NONE) {
-      return schedules.filter((item) => !item.department.trim());
-    }
-    return schedules.filter((item) => item.department.trim() === teamFilter);
+    const base =
+      teamFilter === TEAM_FILTER_ALL
+        ? [...schedules]
+        : teamFilter === TEAM_FILTER_NONE
+          ? schedules.filter((item) => !item.department.trim())
+          : schedules.filter((item) => item.department.trim() === teamFilter);
+    base.sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'pt-BR'));
+    return base;
   }, [schedules, teamFilter]);
+
+  const escalaOrderIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    customEscalaOrder.forEach((name, idx) => {
+      if (!map.has(name)) {
+        map.set(name, idx);
+      }
+    });
+    return map;
+  }, [customEscalaOrder]);
+
+  // Escala tab ordering: alphabetical by default, respecting drag-and-drop custom order when present
+  const orderedEscalaSchedules = useMemo(() => {
+    if (customEscalaOrder.length === 0) return filteredSchedules;
+    return [...filteredSchedules].sort((a, b) => {
+      const idxA = escalaOrderIndexMap.get(a.normalizedName);
+      const idxB = escalaOrderIndexMap.get(b.normalizedName);
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+      return a.employeeName.localeCompare(b.employeeName, 'pt-BR');
+    });
+  }, [filteredSchedules, customEscalaOrder.length, escalaOrderIndexMap]);
+
+  const hasActiveCustomEscalaOrder = useMemo(() => {
+    if (customEscalaOrder.length === 0 || filteredSchedules.length < 2) return false;
+    return orderedEscalaSchedules.some(
+      (item, idx) => item.normalizedName !== filteredSchedules[idx]?.normalizedName
+    );
+  }, [customEscalaOrder.length, filteredSchedules, orderedEscalaSchedules]);
+
+  const visibleSchedules = useMemo(() => {
+    const queryNorm = normalizeEmployeeName(employeeSearch);
+    if (!queryNorm) return orderedEscalaSchedules;
+    return orderedEscalaSchedules.filter(
+      (item) =>
+        item.normalizedName.includes(queryNorm) ||
+        normalizeEmployeeName(item.department).includes(queryNorm)
+    );
+  }, [orderedEscalaSchedules, employeeSearch]);
+
+  const commitEscalaReorder = (
+    sourceNormalizedName: string,
+    targetNormalizedName: string,
+    position: 'before' | 'after'
+  ) => {
+    if (!sourceNormalizedName || sourceNormalizedName === targetNormalizedName) return;
+
+    const alphabeticalAll = [...schedules].sort((a, b) =>
+      a.employeeName.localeCompare(b.employeeName, 'pt-BR')
+    );
+
+    const currentOrderedAll =
+      customEscalaOrder.length === 0
+        ? alphabeticalAll
+        : [...alphabeticalAll].sort((a, b) => {
+            const idxA = escalaOrderIndexMap.get(a.normalizedName);
+            const idxB = escalaOrderIndexMap.get(b.normalizedName);
+            if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+            if (idxA !== undefined) return -1;
+            if (idxB !== undefined) return 1;
+            return a.employeeName.localeCompare(b.employeeName, 'pt-BR');
+          });
+
+    const currentMonthNames = currentOrderedAll.map((item) => item.normalizedName);
+    const currentMonthSet = new Set(currentMonthNames);
+    const otherSavedNames = customEscalaOrder.filter((name) => !currentMonthSet.has(name));
+
+    const nextMonthNames = currentMonthNames.filter((name) => name !== sourceNormalizedName);
+    const targetIdx = nextMonthNames.indexOf(targetNormalizedName);
+    if (targetIdx === -1) return;
+
+    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+    nextMonthNames.splice(insertIdx, 0, sourceNormalizedName);
+
+    const matchesAlphabetical = alphabeticalAll.every(
+      (item, idx) => item.normalizedName === nextMonthNames[idx]
+    );
+
+    if (matchesAlphabetical && otherSavedNames.length === 0) {
+      setCustomEscalaOrder([]);
+    } else {
+      setCustomEscalaOrder([...nextMonthNames, ...otherSavedNames]);
+    }
+  };
+
+  const handleMoveEscalaRowByOffset = (normalizedName: string, offset: -1 | 1) => {
+    const idx = visibleSchedules.findIndex((item) => item.normalizedName === normalizedName);
+    if (idx === -1) return;
+    const neighborIdx = idx + offset;
+    if (neighborIdx < 0 || neighborIdx >= visibleSchedules.length) return;
+    commitEscalaReorder(
+      normalizedName,
+      visibleSchedules[neighborIdx].normalizedName,
+      offset === -1 ? 'before' : 'after'
+    );
+  };
+
+  const handleResetEscalaOrder = () => {
+    setCustomEscalaOrder([]);
+  };
 
   const activeTeamFilterLabel =
     teamFilter === TEAM_FILTER_ALL
@@ -669,6 +854,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       }
 
       handleCancelImport();
+      setActiveTab('schedule');
     } catch {
       setFeedback({
         type: 'error',
@@ -709,7 +895,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           monthKey,
           employeeName: cleanName,
           department: sanitizeField(newDepartment, 60),
-          shift: sanitizeField(newShift, 40),
+          shift: '',
           days,
         },
         user.uid,
@@ -717,7 +903,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       );
       setNewName('');
       setNewDepartment('');
-      setNewShift('');
+      setShowAddEmployee(false);
       setFeedback({
         type: 'success',
         message: isExisting
@@ -734,12 +920,12 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     }
   };
 
-  const handleCycleDay = (schedule: EmployeeScheduleRecord, dayKey: string) => {
+  const handleSetDay = (
+    schedule: EmployeeScheduleRecord,
+    dayKey: string,
+    nextCode: ScheduleDayCode
+  ) => {
     const currentDays = draftDaysMap[schedule.id] ?? schedule.days;
-    const currentCode = currentDays[dayKey] || 'T';
-    const nextIdx = (SCHEDULE_CODE_CYCLE.indexOf(currentCode) + 1) % SCHEDULE_CODE_CYCLE.length;
-    const nextCode = SCHEDULE_CODE_CYCLE[nextIdx];
-
     setDraftDaysMap((prev) => ({
       ...prev,
       [schedule.id]: {
@@ -756,7 +942,6 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       monthKey: schedule.monthKey,
       employeeName: schedule.employeeName,
       department: schedule.department,
-      shift: schedule.shift,
       days: { ...currentDays },
     });
     setShowCopyFromPicker(false);
@@ -783,17 +968,14 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     setCopiedFromNotice(source.employeeName);
   };
 
-  const handleToggleEditModalDay = (dayKey: string) => {
+  const handleSetEditModalDay = (dayKey: string, nextCode: ScheduleDayCode) => {
     setEditingEmployee((prev) => {
       if (!prev) return prev;
-      const currentCode = prev.days[dayKey] || 'T';
-      const nextIdx =
-        (SCHEDULE_CODE_CYCLE.indexOf(currentCode) + 1) % SCHEDULE_CODE_CYCLE.length;
       return {
         ...prev,
         days: {
           ...prev.days,
-          [dayKey]: SCHEDULE_CODE_CYCLE[nextIdx],
+          [dayKey]: nextCode,
         },
       };
     });
@@ -822,7 +1004,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           monthKey: editingEmployee.monthKey,
           employeeName: cleanName,
           department: sanitizeField(editingEmployee.department, 60),
-          shift: sanitizeField(editingEmployee.shift, 40),
+          shift: '',
           days: editingEmployee.days,
         },
         user.uid,
@@ -862,7 +1044,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           monthKey: schedule.monthKey,
           employeeName: schedule.employeeName,
           department: schedule.department,
-          shift: schedule.shift,
+          shift: '',
           days: editedDays,
         },
         user.uid,
@@ -908,7 +1090,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               monthKey: schedule.monthKey,
               employeeName: schedule.employeeName,
               department: schedule.department,
-              shift: schedule.shift,
+              shift: '',
               days: draftDaysMap[schedule.id],
             },
             user.uid,
@@ -1150,7 +1332,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   const sessionIdentifier = formatSupervisorIdentifier(user.email);
 
   const handleExportPdf = async () => {
-    const targetList = filteredSchedules;
+    const targetList = orderedEscalaSchedules;
     if (targetList.length === 0 || exportingPdf) return;
     setExportingPdf(true);
     setFeedback(null);
@@ -1175,7 +1357,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
   };
 
   const handleExportIndividualTimecardsPdf = async () => {
-    const targetList = filteredSchedules;
+    const targetList = orderedEscalaSchedules;
     if (targetList.length === 0 || exportingTimecardsPdf) return;
     setExportingTimecardsPdf(true);
     setFeedback(null);
@@ -1198,64 +1380,71 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
     }
   };
 
+  const adminTabs: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    { id: 'schedule', label: 'Escala', icon: <CalendarDays className="h-3.5 w-3.5" /> },
+    { id: 'holidays', label: 'Feriados', icon: <CalendarDays className="h-3.5 w-3.5" /> },
+    { id: 'import', label: 'Importar', icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
+    { id: 'dashboard', label: 'Indicadores', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+    ...(isMainAdmin
+      ? [{ id: 'admins' as AdminTab, label: 'Acessos', icon: <Lock className="h-3.5 w-3.5" /> }]
+      : []),
+  ];
+
+  const isScheduleTab = activeTab === 'schedule';
+
   // Authorized supervisor workspace
   return (
-    <div className="space-y-6">
+    <div className={isScheduleTab ? 'space-y-2.5' : 'space-y-5'}>
       <datalist id="admin-team-groups-list">
         {knownGroupNames.map((groupName) => (
           <option key={groupName} value={groupName} />
         ))}
       </datalist>
 
-      {/* Supervisor Session Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-white px-5 py-3.5">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            {isMainAdmin ? 'Sessão Super Admin' : 'Sessão de Encarregado'}
-          </p>
-          <p className="mt-0.5 text-sm font-medium text-slate-900 truncate">
+      {/* Unified Navigation Tabs & Compact Account Strip */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-0">
+        <nav
+          aria-label="Seções do painel administrativo"
+          className="flex items-center gap-1 overflow-x-auto -mb-px"
+        >
+          {adminTabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative inline-flex items-center gap-1.5 px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  isScheduleTab ? 'py-1.5' : 'py-2.5'
+                } ${
+                  active
+                    ? 'border-[#143B63] text-[#143B63]'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.icon}
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div
+          className={`flex items-center justify-between sm:justify-end gap-3 text-xs text-slate-500 shrink-0 ${
+            isScheduleTab ? 'pb-1.5' : 'pb-2.5 sm:pb-2'
+          }`}
+        >
+          <span className="truncate max-w-56">
             {user.displayName || sessionIdentifier || 'Encarregado'}
-            {user.displayName && sessionIdentifier ? (
-              <span className="font-normal text-slate-500"> · {sessionIdentifier}</span>
-            ) : null}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {filteredSchedules.length > 0 && (
-            <>
-              <button
-                type="button"
-                disabled={exportingTimecardsPdf}
-                onClick={() => void handleExportIndividualTimecardsPdf()}
-                title="Gerar um único PDF com o calendário individual da escala de cada colaborador (1 página por pessoa)"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-              >
-                <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
-                {exportingTimecardsPdf ? 'Gerando Calendários...' : 'Calendários Individuais (PDF)'}
-              </button>
-              <button
-                type="button"
-                disabled={exportingPdf}
-                onClick={() => void handleExportPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-              >
-                <FileText className="h-3.5 w-3.5 text-[#143B63]" />
-                {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void downloadStandardExcelTemplate(year, month, filteredSchedules)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-              >
-                <Download className="h-3.5 w-3.5 text-[#143B63]" />
-                Exportar Excel (.xlsx)
-              </button>
-            </>
-          )}
+          </span>
           <button
             type="button"
             onClick={handleSignOut}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
           >
             <LogOut className="h-3.5 w-3.5" />
             Sair
@@ -1266,13 +1455,13 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+          className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs sm:text-sm ${
             feedback.type === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
               : 'border-rose-200 bg-rose-50 text-rose-900'
           }`}
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-2">
             {feedback.type === 'success' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-700" />
             ) : (
@@ -1291,626 +1480,21 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         </div>
       )}
 
-      {/* Section 0: Admin Consolidated Dashboard */}
-      <AdminScheduleDashboard
-        year={year}
-        month={month}
-        monthTitle={monthTitle}
-        schedules={filteredSchedules}
-        draftDaysMap={draftDaysMap}
-        loadingSchedules={loadingSchedules}
-        teamFilterLabel={activeTeamFilterLabel}
-        onSelectEmployeePreview={onSelectEmployeePreview}
-      />
-
-      {/* Section 1: Standard Spreadsheet & Automatic Import */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-[#143B63]" />
-              Planilha Padrão e Importação Automática
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Baixe o modelo pronto de {monthTitle}, preencha no Excel ou Google Planilhas e anexe abaixo para preencher tudo automaticamente.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void downloadStandardExcelTemplate(year, month)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0F2F50] transition-colors"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Baixar Planilha Padrão (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadStandardCsvTemplate(year, month)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Modelo (.csv)
-            </button>
-          </div>
-        </div>
-
-        <div className="p-5 space-y-4">
-          {/* Code Reference Strip */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-            <span className="font-semibold text-slate-800">Códigos aceitos na planilha:</span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-slate-300" />
-              <strong className="font-mono text-slate-900">vazio / T</strong>
-              <span>Trabalho</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-emerald-600" />
-              <strong className="font-mono text-slate-900">DS / F</strong>
-              <span>Folga</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-violet-600" />
-              <strong className="font-mono text-slate-900">BH</strong>
-              <span>Banco de Horas</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-amber-500" />
-              <strong className="font-mono text-slate-900">FR</strong>
-              <span>Feriado</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-sky-600" />
-              <strong className="font-mono text-slate-900">FE</strong>
-              <span>Férias</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-rose-600" />
-              <strong className="font-mono text-slate-900">A</strong>
-              <span>Afastamento</span>
-            </span>
-          </div>
-
-          {/* File Upload Dropzone */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDragging(false);
-              const file = e.dataTransfer.files?.[0] || null;
-              void handleFileSelected(file);
-            }}
-            className={`rounded-lg border border-dashed px-5 py-6 text-center transition-colors ${
-              isDragging
-                ? 'border-[#143B63] bg-slate-50'
-                : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
-            }`}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              className="sr-only"
-              id="schedule-spreadsheet-upload"
-              onChange={(e) => {
-                const file = e.target.files?.[0] || null;
-                void handleFileSelected(file);
-              }}
-            />
-            <Upload className="mx-auto h-6 w-6 text-[#143B63]" />
-            <p className="mt-2 text-sm font-medium text-slate-900">
-              Arraste a planilha preenchida aqui ou selecione do computador
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Compatível com a planilha da empresa (ESCALA MENSAL com DS/FR, vários meses lado a lado ou em múltiplas abas) em .xlsx, .xls ou .csv
-            </p>
-            <label
-              htmlFor="schedule-spreadsheet-upload"
-              className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Anexar Planilha
-            </label>
-          </div>
-
-          {/* Parse Error */}
-          {parseError && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold">Não foi possível ler "{importFileName}"</p>
-                <p className="mt-0.5">{parseError}</p>
-              </div>
-            </div>
-          )}
-
-          {/* Multi-Sheet Selection Prompt */}
-          {isSelectingSheets && parsedSheets && parsedSheets.length > 0 && (() => {
-            const validSheets = parsedSheets.filter((s) => s.hasSchedule);
-            const selectedValidSheets = validSheets.filter((s) =>
-              selectedSheetIndexes.includes(s.sheetIndex)
-            );
-            const selectedCount = selectedValidSheets.length;
-
-            return (
-              <div className="rounded-lg border border-slate-200 overflow-hidden">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                      <Layers className="h-4 w-4 text-[#143B63] shrink-0" />
-                      Abas detectadas em "{importFileName}"
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      Encontramos {validSheets.length}{' '}
-                      {validSheets.length === 1 ? 'aba com escala' : 'abas com escalas'} (de{' '}
-                      {parsedSheets.length} abas no arquivo). Escolha quais deseja adicionar:
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleCancelImport}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={selectedCount === 0}
-                      onClick={handleConfirmSelectedSheets}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-50 transition-colors"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Continuar ({selectedCount}{' '}
-                      {selectedCount === 1 ? 'aba' : 'abas'})
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs">
-                  <span className="text-slate-600">
-                    {selectedCount} de {validSheets.length}{' '}
-                    {validSheets.length === 1 ? 'aba válida selecionada' : 'abas válidas selecionadas'}
-                  </span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleSelectAllValidSheets}
-                      className="font-semibold text-[#143B63] hover:underline"
-                    >
-                      Selecionar todas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearSelectedSheets}
-                      className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
-                    >
-                      Desmarcar todas
-                    </button>
-                  </div>
-                </div>
-
-                <div className="divide-y divide-slate-200 bg-white max-h-72 overflow-y-auto">
-                  {parsedSheets.map((sheet) => {
-                    const isChecked = selectedSheetIndexes.includes(sheet.sheetIndex);
-                    const monthLabels = sheet.months
-                      .map((m) => `${m.monthLabel}/${m.year}`)
-                      .join(', ');
-
-                    return (
-                      <label
-                        key={`${sheet.sheetIndex}-${sheet.sheetName}`}
-                        className={`flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                          sheet.hasSchedule
-                            ? 'cursor-pointer hover:bg-slate-50'
-                            : 'cursor-not-allowed bg-slate-50/60 text-slate-400'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!sheet.hasSchedule}
-                          checked={sheet.hasSchedule && isChecked}
-                          onChange={() => handleToggleSheet(sheet.sheetIndex)}
-                          className="mt-0.5 rounded border-slate-300 text-[#143B63] focus:ring-[#143B63] disabled:opacity-40"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span
-                              className={`text-sm font-semibold ${
-                                sheet.hasSchedule ? 'text-slate-900' : 'text-slate-400'
-                              }`}
-                            >
-                              {sheet.sheetName}
-                            </span>
-                            {sheet.hasSchedule ? (
-                              <span className="font-mono text-[11px] font-semibold text-emerald-700">
-                                {sheet.uniqueEmployees}{' '}
-                                {sheet.uniqueEmployees === 1 ? 'colaborador' : 'colaboradores'}
-                              </span>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">
-                                {sheet.isInstructionSheet
-                                  ? 'Aba de instruções'
-                                  : 'Sem escala detectada'}
-                              </span>
-                            )}
-                          </div>
-                          {sheet.hasSchedule && (
-                            <p className="mt-0.5 text-slate-600">
-                              {sheet.months.length === 1 ? 'Mês: ' : 'Meses: '}
-                              <span className="font-medium text-slate-800">{monthLabels}</span>
-                            </p>
-                          )}
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Multi-Month / Multi-Sheet Parsed Preview */}
-          {!isSelectingSheets && parsedMonths && parsedMonths.length > 0 && (() => {
-            const activeBlock = parsedMonths[activePreviewIdx] || parsedMonths[0];
-            const selectedBlocks = parsedMonths.filter((_, idx) =>
-              selectedImportIndexes.includes(idx)
-            );
-            const distinctMonthCount = new Set(
-              selectedBlocks.map((b) => b.monthKey)
-            ).size;
-            const totalUniqueRecords = new Set(
-              selectedBlocks.flatMap((b) => b.rows.map((r) => r.docId))
-            ).size;
-            const distinctSheetCount = new Set(
-              parsedMonths.map((b) => b.sheetName)
-            ).size;
-            const hasMultipleWorkbookSheets = Boolean(
-              parsedSheets &&
-                (parsedSheets.filter((s) => s.hasSchedule).length > 1 ||
-                  parsedSheets.filter((s) => !s.isInstructionSheet).length > 1)
-            );
-            const yearOptions = Array.from({ length: 7 }, (_, i) => year - 1 + i);
-
-            return (
-              <div className="rounded-lg border border-slate-200 overflow-hidden">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      Pré-visualização:{' '}
-                      {distinctSheetCount > 1
-                        ? `${distinctSheetCount} abas · ${parsedMonths.length} ${
-                            parsedMonths.length === 1 ? 'escala' : 'escalas'
-                          }`
-                        : `${parsedMonths.length} ${
-                            parsedMonths.length === 1 ? 'mês detectado' : 'meses detectados'
-                          }`}{' '}
-                      em "{importFileName}"
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      Todos os meses e abas marcados serão registrados nos respectivos calendários.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {hasMultipleWorkbookSheets && (
-                      <button
-                        type="button"
-                        onClick={handleBackToSheetSelection}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-                      >
-                        <Layers className="h-3.5 w-3.5 text-[#143B63]" />
-                        Alterar abas
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleCancelImport}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={publishingImport || selectedBlocks.length === 0}
-                      onClick={handlePublishImport}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 transition-colors"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {publishingImport
-                        ? 'Publicando...'
-                        : `Publicar ${distinctMonthCount} ${
-                            distinctMonthCount === 1 ? 'mês' : 'meses'
-                          } (${totalUniqueRecords})`}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Detected Months / Sheets Selector Strip */}
-                <div className="border-b border-slate-200 bg-white px-4 py-3 flex flex-wrap gap-2">
-                  {parsedMonths.map((block, idx) => {
-                    const isChecked = selectedImportIndexes.includes(idx);
-                    const isActiveTab = idx === activePreviewIdx;
-                    const blockYears = yearOptions.includes(block.year)
-                      ? yearOptions
-                      : [...yearOptions, block.year].sort((a, b) => a - b);
-
-                    return (
-                      <div
-                        key={block.id}
-                        className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-                          isActiveTab
-                            ? 'border-[#143B63] bg-slate-50'
-                            : 'border-slate-200 bg-white hover:bg-slate-50/70'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => handleToggleImportMonth(idx)}
-                          aria-label={`Incluir ${block.monthLabel} de ${block.year} (${block.sheetName})`}
-                          className="rounded border-slate-300 text-[#143B63] focus:ring-[#143B63]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setActivePreviewIdx(idx)}
-                          className={`font-semibold text-left ${
-                            isChecked ? 'text-slate-900' : 'text-slate-400 line-through'
-                          }`}
-                        >
-                          {block.monthLabel}
-                          {distinctSheetCount > 1 && (
-                            <span className="ml-1 font-normal text-slate-500">
-                              ({block.sheetName})
-                            </span>
-                          )}
-                        </button>
-                        <select
-                          aria-label={`Ano de ${block.monthLabel} (${block.sheetName})`}
-                          value={block.year}
-                          onChange={(e) =>
-                            handleChangeImportMonthYear(idx, Number(e.target.value))
-                          }
-                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 focus:border-[#143B63] focus:outline-none"
-                        >
-                          {blockYears.map((yr) => (
-                            <option key={yr} value={yr}>
-                              {yr}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="text-[11px] text-slate-500">
-                          · {block.rows.length} colab.
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Team / Group Assignment Bar for Active Scale */}
-                <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5 flex-1 min-w-0">
-                    <label
-                      htmlFor="import-block-group"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                    >
-                      <Users className="h-3.5 w-3.5 text-[#143B63]" />
-                      Grupo / Equipe desta escala:
-                    </label>
-                    <input
-                      id="import-block-group"
-                      type="text"
-                      list="admin-team-groups-list"
-                      maxLength={60}
-                      value={blockGroupInputs[activeBlock.id] ?? ''}
-                      onChange={(e) =>
-                        handleChangeBlockGroup(activePreviewIdx, e.target.value)
-                      }
-                      placeholder="Ex.: Sala do transporte, Logística (opcional)"
-                      className="w-full sm:max-w-xs rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-                    />
-                  </div>
-                  {parsedMonths.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleApplyGroupToAllBlocks(blockGroupInputs[activeBlock.id] ?? '')
-                      }
-                      className="self-start sm:self-auto rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap"
-                    >
-                      Aplicar grupo a todas ({parsedMonths.length})
-                    </button>
-                  )}
-                </div>
-
-                {parseWarnings.length > 0 && (
-                  <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 space-y-1">
-                    {parseWarnings.map((warn, idx) => (
-                      <p key={idx}>• {warn}</p>
-                    ))}
-                  </div>
-                )}
-
-                <div className="overflow-x-auto max-h-64 overflow-y-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-white border-b border-slate-200 text-slate-500">
-                      <tr>
-                        <th className="px-4 py-2 font-semibold">
-                          Colaborador ({activeBlock.monthLabel}/{activeBlock.year}
-                          {distinctSheetCount > 1 ? ` · ${activeBlock.sheetName}` : ''})
-                        </th>
-                        <th className="px-4 py-2 font-semibold">Equipe / Grupo · Turno</th>
-                        <th className="px-4 py-2 font-semibold text-right">Folgas (DS)</th>
-                        <th className="px-4 py-2 font-semibold text-right">Feriados/Outros</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 bg-white">
-                      {activeBlock.rows.map((row) => (
-                        <tr key={row.docId}>
-                          <td className="px-4 py-2 font-medium text-slate-900">
-                            {row.employeeName}
-                          </td>
-                          <td className="px-4 py-2 text-slate-600">
-                            {[row.department, row.shift].filter(Boolean).join(' · ') || '—'}
-                          </td>
-                          <td className="px-4 py-2 text-right font-mono tabular-nums text-emerald-700 font-semibold">
-                            {row.offCount}
-                          </td>
-                          <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-600">
-                            {row.specialCount}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-      </section>
-
-      {/* Section 2: Manual Schedule Builder & Matrix Editor */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Equipe e Editor da Escala — {monthTitle}
-            </h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-            {filteredSchedules.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  disabled={exportingTimecardsPdf}
-                  onClick={() => void handleExportIndividualTimecardsPdf()}
-                  title="Gerar um único PDF com o calendário individual da escala de cada colaborador (1 página por pessoa)"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-                >
-                  <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
-                  {exportingTimecardsPdf ? 'Gerando Calendários...' : 'Calendários Individuais (PDF)'}
-                </button>
-                <button
-                  type="button"
-                  disabled={exportingPdf}
-                  onClick={() => void handleExportPdf()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-                >
-                  <FileText className="h-3.5 w-3.5 text-[#143B63]" />
-                  {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF'}
-                </button>
-              </>
-            )}
-            {dirtyIds.length > 0 && (
-              <button
-                type="button"
-                onClick={handleSaveAllDirty}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F2F50] transition-colors"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Salvar alterações ({dirtyIds.length})
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Add Employee Form */}
-        <form
-          onSubmit={handleAddEmployee}
-          className="border-b border-slate-200 bg-slate-50/70 px-5 py-4"
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-            <div className="sm:col-span-4">
-              <label
-                htmlFor="new-emp-name"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Nome do funcionário
-              </label>
-              <input
-                id="new-emp-name"
-                type="text"
-                required
-                maxLength={80}
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Ex.: Ana Paula Souza"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-              />
-            </div>
-
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="new-emp-dept"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Equipe / Grupo (opcional)
-              </label>
-              <input
-                id="new-emp-dept"
-                type="text"
-                list="admin-team-groups-list"
-                maxLength={60}
-                value={newDepartment}
-                onChange={(e) => setNewDepartment(e.target.value)}
-                placeholder="Ex.: Sala do transporte"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-              />
-            </div>
-
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="new-emp-shift"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Turno (opcional)
-              </label>
-              <input
-                id="new-emp-shift"
-                type="text"
-                maxLength={40}
-                value={newShift}
-                onChange={(e) => setNewShift(e.target.value)}
-                placeholder="Ex.: 08:00 - 17:00"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <button
-                type="submit"
-                disabled={addingEmployee}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#0F2F50] disabled:opacity-60 transition-colors"
-              >
-                <Plus className="h-4 w-4" />
-                {addingEmployee ? 'Salvando...' : 'Adicionar'}
-              </button>
-            </div>
-          </div>
-        </form>
-
-        {/* Admin-only Team Filter & Schedule Actions Bar */}
-        {!loadingSchedules && schedules.length > 0 && (
-          <div className="border-b border-slate-200 bg-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+      {/* TAB 1: High-Density Schedule Matrix */}
+      {activeTab === 'schedule' && (
+        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          {/* Compact Unified Toolbar */}
+          <div className="border-b border-slate-200 px-3 py-2 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
               {teamOptions.length > 0 && (
-                <>
-                  <label
-                    htmlFor="admin-team-filter"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700"
-                  >
-                    <Filter className="h-3.5 w-3.5 text-[#143B63]" />
-                    Filtrar por equipe:
-                  </label>
+                <div className="inline-flex items-center gap-1.5">
+                  <Filter className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <select
                     id="admin-team-filter"
+                    aria-label="Filtrar por equipe"
                     value={teamFilter}
                     onChange={(e) => setTeamFilter(e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
                   >
                     <option value={TEAM_FILTER_ALL}>
                       Todas as equipes ({schedules.length})
@@ -1921,318 +1505,1040 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                       </option>
                     ))}
                     {unassignedCount > 0 && (
-                      <option value={TEAM_FILTER_NONE}>
-                        Sem equipe ({unassignedCount})
-                      </option>
+                      <option value={TEAM_FILTER_NONE}>Sem equipe ({unassignedCount})</option>
                     )}
                   </select>
-                  {teamFilter !== TEAM_FILTER_ALL && (
+                </div>
+              )}
+
+              {schedules.length > 0 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={employeeSearch}
+                    onChange={(e) => setEmployeeSearch(e.target.value)}
+                    placeholder="Buscar colaborador..."
+                    aria-label="Buscar colaborador"
+                    className="w-40 sm:w-48 rounded-lg border border-slate-300 bg-white pl-7 pr-6 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                  />
+                  {employeeSearch && (
                     <button
                       type="button"
-                      onClick={() => setTeamFilter(TEAM_FILTER_ALL)}
-                      className="text-xs font-medium text-[#143B63] hover:underline"
+                      onClick={() => setEmployeeSearch('')}
+                      aria-label="Limpar busca"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
                     >
-                      Limpar filtro
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   )}
-                </>
+                </div>
               )}
-              {teamFilter !== TEAM_FILTER_ALL && (
-                <span className="text-xs text-slate-500">
-                  Exibindo {filteredSchedules.length} de {schedules.length} colaboradores
-                </span>
+
+              {hasActiveCustomEscalaOrder && (
+                <button
+                  type="button"
+                  onClick={handleResetEscalaOrder}
+                  title="Voltar para ordem alfabética (A–Z)"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-[#143B63] transition-colors whitespace-nowrap"
+                >
+                  <ArrowDownAZ className="h-3.5 w-3.5 text-[#143B63]" />
+                  Ordem A–Z
+                </button>
               )}
             </div>
 
-            {filteredSchedules.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                {!confirmClearFiltered && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowAddEmployee((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  showAddEmployee
+                    ? 'border-[#143B63] bg-[#143B63]/10 text-[#143B63]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#143B63]'
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Novo
+              </button>
+
+              {filteredSchedules.length > 0 && (
+                <>
                   <button
                     type="button"
                     onClick={() => setShowTeamRulesModal(true)}
-                    title="Editar regras desta equipe e gerar a escala automática do próximo mês"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#143B63] transition-colors"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#143B63] transition-colors whitespace-nowrap"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5 text-[#143B63]" />
                     Regras e Próximo Mês
                   </button>
-                )}
-                {confirmClearFiltered ? (
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs">
-                    <span className="font-medium text-rose-900">
-                      Limpar folgas e dias de {filteredSchedules.length}{' '}
-                      {filteredSchedules.length === 1 ? 'colaborador' : 'colaboradores'}
-                      {activeTeamFilterLabel ? ` (${activeTeamFilterLabel})` : ''}?
-                    </span>
+
+                  {/* Consolidated Export Dropdown */}
+                  <div ref={exportMenuRef} className="relative">
                     <button
                       type="button"
-                      disabled={clearingFiltered}
-                      onClick={() => void handleClearFilteredSchedules()}
-                      className="rounded bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 transition-colors"
+                      onClick={() => setShowExportMenu((prev) => !prev)}
+                      aria-haspopup="menu"
+                      aria-expanded={showExportMenu}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
                     >
-                      {clearingFiltered ? 'Limpando...' : 'Confirmar'}
+                      <Download className="h-3.5 w-3.5 text-[#143B63]" />
+                      Exportar
+                      <ChevronDown className="h-3 w-3 text-slate-400" />
                     </button>
-                    <button
-                      type="button"
-                      disabled={clearingFiltered}
-                      onClick={() => setConfirmClearFiltered(false)}
-                      className="rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
-                    >
-                      Cancelar
-                    </button>
+
+                    {showExportMenu && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 z-40 mt-1.5 w-56 rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={exportingPdf}
+                          onClick={() => {
+                            setShowExportMenu(false);
+                            void handleExportPdf();
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-[#143B63]" />
+                          {exportingPdf ? 'Gerando PDF...' : 'Escala geral (PDF)'}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={exportingTimecardsPdf}
+                          onClick={() => {
+                            setShowExportMenu(false);
+                            void handleExportIndividualTimecardsPdf();
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
+                          {exportingTimecardsPdf
+                            ? 'Gerando Calendários...'
+                            : 'Calendários individuais (PDF)'}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowExportMenu(false);
+                            void downloadStandardExcelTemplate(year, month, orderedEscalaSchedules);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5 text-[#143B63]" />
+                          Planilha Excel (.xlsx)
+                        </button>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearFiltered(true)}
-                    title={
-                      activeTeamFilterLabel
-                        ? `Limpar folgas e dias marcados da equipe "${activeTeamFilterLabel}"`
-                        : 'Limpar folgas e dias marcados de todos os colaboradores exibidos'
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition-colors"
-                  >
-                    <Eraser className="h-3.5 w-3.5" />
-                    Limpar
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* Interactive Matrix */}
-        {loadingSchedules ? (
-          <div className="px-5 py-10 text-center text-sm text-slate-500">
-            Carregando equipe de {monthTitle}...
-          </div>
-        ) : schedules.length === 0 ? (
-          <div className="px-5 py-10 text-center space-y-1">
-            <p className="text-sm font-medium text-slate-800">
-              Nenhum funcionário cadastrado em {monthTitle}.
-            </p>
-            <p className="text-xs text-slate-500">
-              Anexe a planilha padrão acima ou adicione o primeiro funcionário no formulário.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
-                  <th className="sticky left-0 z-10 min-w-52 bg-slate-50 px-4 py-2.5 text-left font-semibold border-r border-slate-200">
-                    Funcionário (
-                    {teamFilter !== TEAM_FILTER_ALL
-                      ? `${filteredSchedules.length} de ${schedules.length}`
-                      : schedules.length}
-                    )
-                  </th>
-                  {monthDaysInfo.map((d) => (
-                    <th
-                      key={d.key}
-                      className={`min-w-9 px-1 py-2 text-center font-medium ${
-                        d.isSunday ? 'bg-slate-100/80 text-slate-900' : ''
-                      }`}
+                  {!confirmClearFiltered && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearFiltered(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition-colors whitespace-nowrap"
                     >
-                      <div className="text-[10px] text-slate-400 leading-none">
-                        {d.weekdayLetter}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums">
-                        {d.label}
-                      </div>
-                    </th>
-                  ))}
-                  <th className="min-w-24 px-3 py-2.5 text-right font-semibold border-l border-slate-200">
-                    Ações
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filteredSchedules.map((schedule) => {
-                  const activeDays = draftDaysMap[schedule.id] ?? schedule.days;
-                  const isDirty = Boolean(draftDaysMap[schedule.id]);
-                  const isSaving = Boolean(savingIds[schedule.id]);
-                  const isConfirmingDelete = confirmDeleteId === schedule.id;
+                      <Eraser className="h-3.5 w-3.5" />
+                      Limpar
+                    </button>
+                  )}
+                </>
+              )}
 
-                  return (
-                    <tr
-                      key={schedule.id}
-                      className={isDirty ? 'bg-amber-50/30' : 'bg-white hover:bg-slate-50/40'}
-                    >
-                      <td className="sticky left-0 z-10 bg-white px-4 py-2.5 border-r border-slate-200 align-middle">
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onSelectEmployeePreview(schedule.normalizedName)}
-                            className="text-left font-semibold text-slate-900 hover:text-[#143B63] hover:underline truncate block max-w-44"
-                            title="Ver calendário individual deste funcionário"
-                          >
-                            {schedule.employeeName}
-                          </button>
-                          {(schedule.department || schedule.shift) && (
-                            <p className="text-[11px] text-slate-500 truncate max-w-44">
-                              {[schedule.department, schedule.shift].filter(Boolean).join(' · ')}
-                            </p>
-                          )}
-                        </div>
-                      </td>
-
-                      {monthDaysInfo.map((d) => {
-                        const code: ScheduleDayCode = activeDays[d.key] || 'T';
-                        const meta = SCHEDULE_DAY_META[code];
-                        return (
-                          <td
-                            key={d.key}
-                            className={`px-0.5 py-1.5 text-center ${
-                              d.isSunday ? 'bg-slate-50/70' : ''
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleCycleDay(schedule, d.key)}
-                              title={`Dia ${d.label}: ${meta.label} (clique para alternar)`}
-                              className={`h-7 w-7 rounded border font-mono text-[11px] font-semibold transition-colors ${meta.matrixBtnClass}`}
-                            >
-                              {code}
-                            </button>
-                          </td>
-                        );
-                      })}
-
-                      <td className="px-3 py-2 text-right border-l border-slate-200 whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {isDirty && (
-                            <button
-                              type="button"
-                              disabled={isSaving}
-                              onClick={() => handleSaveRow(schedule)}
-                              className="inline-flex items-center gap-1 rounded bg-[#143B63] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-60"
-                            >
-                              <Save className="h-3 w-3" />
-                              {isSaving ? '...' : 'Salvar'}
-                            </button>
-                          )}
-
-                          {!isConfirmingDelete && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditEmployee(schedule)}
-                              aria-label={`Editar ${schedule.employeeName}`}
-                              title="Editar nome, setor, turno e dias"
-                              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 hover:text-[#143B63] transition-colors"
-                            >
-                              <Pencil className="h-3 w-3" />
-                              Editar
-                            </button>
-                          )}
-
-                          {isConfirmingDelete ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={deletingId === schedule.id}
-                                onClick={() => handleDeleteRow(schedule)}
-                                className="rounded bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
-                              >
-                                {deletingId === schedule.id ? '...' : 'Confirmar'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(schedule.id)}
-                              aria-label={`Remover ${schedule.employeeName}`}
-                              title="Remover funcionário deste mês"
-                              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Team Rules & Smart Next-Month Schedule Modal */}
-      <TeamRulesAndGeneratorPanel
-        isOpen={showTeamRulesModal}
-        onClose={() => setShowTeamRulesModal(false)}
-        year={year}
-        month={month}
-        monthTitle={monthTitle}
-        schedules={schedules}
-        draftDaysMap={draftDaysMap}
-        loadingSchedules={loadingSchedules}
-        teamOptions={teamOptions}
-        unassignedCount={unassignedCount}
-        activeTeamFilter={teamFilter}
-        uid={user.uid}
-        onSelectMonth={onSelectMonth}
-        onFeedback={setFeedback}
-      />
-
-      {/* Section 3: Batch Holiday Adjustment (All Authorized Admins) */}
-      <SuperAdminHolidayPanel
-        year={year}
-        month={month}
-        monthKey={monthKey}
-        monthTitle={monthTitle}
-        schedules={schedules}
-        loadingSchedules={loadingSchedules}
-        uid={user.uid}
-        onSyncDraftDays={(updatedDaysByScheduleId, changedDayKeys) => {
-          setDraftDaysMap((prev) => {
-            let mutated = false;
-            const next = { ...prev };
-            for (const [scheduleId, updatedDays] of Object.entries(updatedDaysByScheduleId)) {
-              if (next[scheduleId]) {
-                const merged = { ...next[scheduleId] };
-                for (const dayKey of changedDayKeys) {
-                  if (dayKey in updatedDays) {
-                    merged[dayKey] = updatedDays[dayKey];
-                  }
-                }
-                next[scheduleId] = merged;
-                mutated = true;
-              }
-            }
-            return mutated ? next : prev;
-          });
-        }}
-        onFeedback={setFeedback}
-      />
-
-      {/* Section 4: Authorized Supervisors (New Admin Registration Locked) */}
-      {isMainAdmin && (
-        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-                <Lock className="h-4 w-4 text-[#143B63]" />
-                Encarregados Autorizados
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                O cadastro de novos administradores está bloqueado no momento. Apenas contas já cadastradas têm acesso.
-              </p>
+              {dirtyIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSaveAllDirty}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#143B63] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0F2F50] transition-colors whitespace-nowrap"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Salvar ({dirtyIds.length})
+                </button>
+              )}
             </div>
           </div>
 
+          {/* Inline Clear Confirmation */}
+          {confirmClearFiltered && (
+            <div className="border-b border-rose-200 bg-rose-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-rose-900">
+                Limpar folgas e dias de {filteredSchedules.length}{' '}
+                {filteredSchedules.length === 1 ? 'colaborador' : 'colaboradores'}
+                {activeTeamFilterLabel ? ` (${activeTeamFilterLabel})` : ''}?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={clearingFiltered}
+                  onClick={() => void handleClearFilteredSchedules()}
+                  className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 transition-colors"
+                >
+                  {clearingFiltered ? 'Limpando...' : 'Confirmar'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingFiltered}
+                  onClick={() => setConfirmClearFiltered(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Collapsible Add Employee Form */}
+          {showAddEmployee && (
+            <form
+              onSubmit={handleAddEmployee}
+              className="border-b border-slate-200 bg-slate-50/70 px-3 py-2.5"
+            >
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-end">
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="new-emp-name"
+                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                  >
+                    Nome do colaborador
+                  </label>
+                  <input
+                    id="new-emp-name"
+                    type="text"
+                    required
+                    autoFocus
+                    maxLength={80}
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Ex.: Ana Paula Souza"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                  />
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label
+                    htmlFor="new-emp-dept"
+                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                  >
+                    Equipe / Grupo (opcional)
+                  </label>
+                  <input
+                    id="new-emp-dept"
+                    type="text"
+                    list="admin-team-groups-list"
+                    maxLength={60}
+                    value={newDepartment}
+                    onChange={(e) => setNewDepartment(e.target.value)}
+                    placeholder="Ex.: Sala do transporte"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                  />
+                </div>
+
+                <div className="sm:col-span-3 flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={addingEmployee}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#143B63] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-60 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {addingEmployee ? 'Salvando...' : 'Adicionar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddEmployee(false)}
+                    aria-label="Fechar cadastro"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* High-Density Interactive Schedule Matrix with Drag-and-Drop Reorder */}
+          {loadingSchedules ? (
+            <div className="px-5 py-10 text-center text-sm text-slate-500">
+              Carregando escala de {monthTitle}...
+            </div>
+          ) : schedules.length === 0 ? (
+            <div className="px-5 py-12 text-center space-y-3">
+              <p className="text-sm font-medium text-slate-800">
+                Nenhum colaborador cadastrado em {monthTitle}.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddEmployee(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F2F50] transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Adicionar colaborador
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('import')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Importar planilha
+                </button>
+              </div>
+            </div>
+          ) : visibleSchedules.length === 0 ? (
+            <div className="px-5 py-10 text-center text-xs text-slate-500">
+              Nenhum colaborador encontrado para "{employeeSearch}".
+            </div>
+          ) : (
+            <div className="overflow-auto max-h-[calc(100vh-195px)] min-h-[280px]">
+              <table className="w-full border-collapse text-[11px]">
+                <thead className="sticky top-0 z-20">
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="sticky left-0 top-0 z-30 min-w-44 w-52 max-w-60 bg-slate-50 px-2 py-1 text-left font-semibold border-r border-slate-200">
+                      Colaborador ({visibleSchedules.length})
+                    </th>
+                    {monthDaysInfo.map((d) => (
+                      <th
+                        key={d.key}
+                        className={`w-[26px] min-w-[26px] px-[1px] py-1 text-center font-medium ${
+                          d.isToday
+                            ? 'bg-[#143B63]/10 text-[#143B63]'
+                            : d.isSunday
+                              ? 'bg-slate-100 text-slate-900'
+                              : 'bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-[9px] text-slate-400 leading-none">
+                          {d.weekdayLetter}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums">
+                          {d.label}
+                        </div>
+                      </th>
+                    ))}
+                    <th className="sticky top-0 z-20 w-[68px] bg-slate-50 px-1.5 py-1 text-right font-semibold border-l border-slate-200">
+                      Ações
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/80">
+                  {visibleSchedules.map((schedule) => {
+                    const activeDays = draftDaysMap[schedule.id] ?? schedule.days;
+                    const isDirty = Boolean(draftDaysMap[schedule.id]);
+                    const isSaving = Boolean(savingIds[schedule.id]);
+                    const isConfirmingDelete = confirmDeleteId === schedule.id;
+                    const canReorder = visibleSchedules.length > 1;
+                    const isDraggingRow = draggingName === schedule.normalizedName;
+                    const dropPos =
+                      dropTarget?.normalizedName === schedule.normalizedName
+                        ? dropTarget.position
+                        : null;
+                    const dropLineClass =
+                      dropPos === 'before'
+                        ? 'shadow-[inset_0_2px_0_0_#143B63]'
+                        : dropPos === 'after'
+                          ? 'shadow-[inset_0_-2px_0_0_#143B63]'
+                          : '';
+                    const stickyCellBg = isDraggingRow
+                      ? 'bg-slate-100'
+                      : isDirty
+                        ? 'bg-amber-50'
+                        : 'bg-white group-hover:bg-slate-50';
+
+                    return (
+                      <tr
+                        key={schedule.id}
+                        draggable={canReorder}
+                        onDragStart={(e) => {
+                          if (!canReorder || !allowRowDragRef.current) {
+                            e.preventDefault();
+                            return;
+                          }
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', schedule.normalizedName);
+                          setDraggingName(schedule.normalizedName);
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggingName || draggingName === schedule.normalizedName) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const position: 'before' | 'after' =
+                            e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                          setDropTarget((prev) =>
+                            prev &&
+                            prev.normalizedName === schedule.normalizedName &&
+                            prev.position === position
+                              ? prev
+                              : { normalizedName: schedule.normalizedName, position }
+                          );
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const source =
+                            draggingName || e.dataTransfer.getData('text/plain');
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const position: 'before' | 'after' =
+                            e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                          if (source && source !== schedule.normalizedName) {
+                            commitEscalaReorder(source, schedule.normalizedName, position);
+                          }
+                          allowRowDragRef.current = false;
+                          setDraggingName(null);
+                          setDropTarget(null);
+                        }}
+                        onDragEnd={() => {
+                          allowRowDragRef.current = false;
+                          setDraggingName(null);
+                          setDropTarget(null);
+                        }}
+                        className={`group transition-colors ${
+                          isDraggingRow
+                            ? 'opacity-45 bg-slate-100'
+                            : isDirty
+                              ? 'bg-amber-50/40'
+                              : 'bg-white hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td
+                          onMouseDown={() => {
+                            if (canReorder) {
+                              allowRowDragRef.current = true;
+                            }
+                          }}
+                          onMouseUp={() => {
+                            allowRowDragRef.current = false;
+                          }}
+                          title={
+                            schedule.department
+                              ? `${schedule.employeeName} · ${schedule.department}`
+                              : schedule.employeeName
+                          }
+                          className={`sticky left-0 z-10 px-1.5 py-[3px] border-r border-slate-200 align-middle ${stickyCellBg} ${dropLineClass}`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            {canReorder && (
+                              <button
+                                type="button"
+                                onMouseDown={() => {
+                                  allowRowDragRef.current = true;
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'ArrowUp') {
+                                    e.preventDefault();
+                                    handleMoveEscalaRowByOffset(schedule.normalizedName, -1);
+                                  } else if (e.key === 'ArrowDown') {
+                                    e.preventDefault();
+                                    handleMoveEscalaRowByOffset(schedule.normalizedName, 1);
+                                  }
+                                }}
+                                aria-label={`Reordenar ${schedule.employeeName}. Use as setas para cima ou para baixo ou arraste.`}
+                                title="Arraste para reordenar (ou use ↑ / ↓)"
+                                className="inline-flex h-5 w-4 shrink-0 items-center justify-center rounded text-slate-300 group-hover:text-slate-500 hover:bg-slate-200/70 hover:text-[#143B63] cursor-grab active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-[#143B63]"
+                              >
+                                <GripVertical className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSelectEmployeePreview(schedule.normalizedName)}
+                              className="text-left text-[11px] leading-tight font-semibold text-slate-900 hover:text-[#143B63] hover:underline truncate min-w-0"
+                            >
+                              {schedule.employeeName}
+                            </button>
+                            {teamFilter === TEAM_FILTER_ALL && schedule.department && (
+                              <span className="hidden xl:inline text-[10px] leading-tight text-slate-400 truncate max-w-20 shrink-0">
+                                · {schedule.department}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {monthDaysInfo.map((d) => {
+                          const code: ScheduleDayCode = activeDays[d.key] || 'T';
+                          const meta = SCHEDULE_DAY_META[code];
+                          return (
+                            <td
+                              key={d.key}
+                              className={`px-[1px] py-[2px] text-center align-middle ${
+                                d.isToday
+                                  ? 'bg-[#143B63]/[0.04]'
+                                  : d.isSunday
+                                    ? 'bg-slate-50/80'
+                                    : ''
+                              } ${dropLineClass}`}
+                            >
+                              <DayStatusPicker
+                                variant="matrix-dense"
+                                value={code}
+                                onChange={(nextCode) => handleSetDay(schedule, d.key, nextCode)}
+                                title={`Dia ${d.label}: ${meta.label}`}
+                                ariaLabel={`Dia ${d.label} de ${schedule.employeeName}: ${meta.label}`}
+                              />
+                            </td>
+                          );
+                        })}
+
+                        <td
+                          className={`px-1.5 py-[2px] text-right border-l border-slate-200 whitespace-nowrap align-middle ${dropLineClass}`}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {isDirty && (
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => handleSaveRow(schedule)}
+                                title={`Salvar alterações de ${schedule.employeeName}`}
+                                aria-label={`Salvar ${schedule.employeeName}`}
+                                className="inline-flex h-[22px] items-center gap-0.5 rounded bg-[#143B63] px-1.5 text-[10px] font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-60"
+                              >
+                                <Save className="h-3 w-3" />
+                                {isSaving ? '...' : 'Salvar'}
+                              </button>
+                            )}
+
+                            {!isConfirmingDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditEmployee(schedule)}
+                                aria-label={`Editar ${schedule.employeeName}`}
+                                title="Editar colaborador e escala"
+                                className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-[#143B63] transition-colors"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+
+                            {isConfirmingDelete ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingId === schedule.id}
+                                  onClick={() => handleDeleteRow(schedule)}
+                                  className="h-[22px] rounded bg-rose-600 px-1.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                                >
+                                  {deletingId === schedule.id ? '...' : 'Sim'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="h-[22px] rounded border border-slate-200 bg-white px-1.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(schedule.id)}
+                                aria-label={`Remover ${schedule.employeeName}`}
+                                title="Remover colaborador deste mês"
+                                className="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: Batch Holidays */}
+      {activeTab === 'holidays' && (
+        <SuperAdminHolidayPanel
+          year={year}
+          month={month}
+          monthKey={monthKey}
+          monthTitle={monthTitle}
+          schedules={schedules}
+          loadingSchedules={loadingSchedules}
+          uid={user.uid}
+          onSyncDraftDays={(updatedDaysByScheduleId, changedDayKeys) => {
+            setDraftDaysMap((prev) => {
+              let mutated = false;
+              const next = { ...prev };
+              for (const [scheduleId, updatedDays] of Object.entries(updatedDaysByScheduleId)) {
+                if (next[scheduleId]) {
+                  const merged = { ...next[scheduleId] };
+                  for (const dayKey of changedDayKeys) {
+                    if (dayKey in updatedDays) {
+                      merged[dayKey] = updatedDays[dayKey];
+                    }
+                  }
+                  next[scheduleId] = merged;
+                  mutated = true;
+                }
+              }
+              return mutated ? next : prev;
+            });
+          }}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* TAB 3: Spreadsheet Import */}
+      {activeTab === 'import' && (
+        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="border-b border-slate-200 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+              <FileSpreadsheet className="h-4 w-4 text-[#143B63]" />
+              Importar Planilha — {monthTitle}
+            </h2>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void downloadStandardExcelTemplate(year, month)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0F2F50] transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Planilha Modelo (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadStandardCsvTemplate(year, month)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Modelo (.csv)
+              </button>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-4">
+            {/* File Upload Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                const file = e.dataTransfer.files?.[0] || null;
+                void handleFileSelected(file);
+              }}
+              className={`rounded-lg border border-dashed px-5 py-7 text-center transition-colors ${
+                isDragging
+                  ? 'border-[#143B63] bg-slate-50'
+                  : 'border-slate-300 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="sr-only"
+                id="schedule-spreadsheet-upload"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  void handleFileSelected(file);
+                }}
+              />
+              <Upload className="mx-auto h-6 w-6 text-[#143B63]" />
+              <p className="mt-2 text-sm font-medium text-slate-900">
+                Arraste a planilha (.xlsx, .xls ou .csv) ou selecione do computador
+              </p>
+              <label
+                htmlFor="schedule-spreadsheet-upload"
+                className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Anexar Planilha
+              </label>
+            </div>
+
+            {/* Parse Error */}
+            {parseError && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Não foi possível ler "{importFileName}"</p>
+                  <p className="mt-0.5">{parseError}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Sheet Selection Prompt */}
+            {isSelectingSheets && parsedSheets && parsedSheets.length > 0 && (() => {
+              const validSheets = parsedSheets.filter((s) => s.hasSchedule);
+              const selectedValidSheets = validSheets.filter((s) =>
+                selectedSheetIndexes.includes(s.sheetIndex)
+              );
+              const selectedCount = selectedValidSheets.length;
+
+              return (
+                <div className="rounded-lg border border-slate-200 overflow-hidden">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Layers className="h-4 w-4 text-[#143B63] shrink-0" />
+                      Abas detectadas em "{importFileName}"
+                    </p>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleCancelImport}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedCount === 0}
+                        onClick={handleConfirmSelectedSheets}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#143B63] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F2F50] disabled:opacity-50 transition-colors"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Continuar ({selectedCount} {selectedCount === 1 ? 'aba' : 'abas'})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs">
+                    <span className="text-slate-600">
+                      {selectedCount} de {validSheets.length}{' '}
+                      {validSheets.length === 1 ? 'aba selecionada' : 'abas selecionadas'}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllValidSheets}
+                        className="font-semibold text-[#143B63] hover:underline"
+                      >
+                        Selecionar todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedSheets}
+                        className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                      >
+                        Desmarcar todas
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200 bg-white max-h-72 overflow-y-auto">
+                    {parsedSheets.map((sheet) => {
+                      const isChecked = selectedSheetIndexes.includes(sheet.sheetIndex);
+                      const monthLabels = sheet.months
+                        .map((m) => `${m.monthLabel}/${m.year}`)
+                        .join(', ');
+
+                      return (
+                        <label
+                          key={`${sheet.sheetIndex}-${sheet.sheetName}`}
+                          className={`flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                            sheet.hasSchedule
+                              ? 'cursor-pointer hover:bg-slate-50'
+                              : 'cursor-not-allowed bg-slate-50/60 text-slate-400'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!sheet.hasSchedule}
+                            checked={sheet.hasSchedule && isChecked}
+                            onChange={() => handleToggleSheet(sheet.sheetIndex)}
+                            className="mt-0.5 rounded border-slate-300 text-[#143B63] focus:ring-[#143B63] disabled:opacity-40"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span
+                                className={`text-sm font-semibold ${
+                                  sheet.hasSchedule ? 'text-slate-900' : 'text-slate-400'
+                                }`}
+                              >
+                                {sheet.sheetName}
+                              </span>
+                              {sheet.hasSchedule ? (
+                                <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                                  {sheet.uniqueEmployees}{' '}
+                                  {sheet.uniqueEmployees === 1 ? 'colaborador' : 'colaboradores'}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">
+                                  {sheet.isInstructionSheet
+                                    ? 'Aba de instruções'
+                                    : 'Sem escala detectada'}
+                                </span>
+                              )}
+                            </div>
+                            {sheet.hasSchedule && (
+                              <p className="mt-0.5 text-slate-600">{monthLabels}</p>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Multi-Month / Multi-Sheet Parsed Preview */}
+            {!isSelectingSheets && parsedMonths && parsedMonths.length > 0 && (() => {
+              const activeBlock = parsedMonths[activePreviewIdx] || parsedMonths[0];
+              const selectedBlocks = parsedMonths.filter((_, idx) =>
+                selectedImportIndexes.includes(idx)
+              );
+              const distinctMonthCount = new Set(selectedBlocks.map((b) => b.monthKey)).size;
+              const totalUniqueRecords = new Set(
+                selectedBlocks.flatMap((b) => b.rows.map((r) => r.docId))
+              ).size;
+              const distinctSheetCount = new Set(parsedMonths.map((b) => b.sheetName)).size;
+              const hasMultipleWorkbookSheets = Boolean(
+                parsedSheets &&
+                  (parsedSheets.filter((s) => s.hasSchedule).length > 1 ||
+                    parsedSheets.filter((s) => !s.isInstructionSheet).length > 1)
+              );
+              const yearOptions = Array.from({ length: 7 }, (_, i) => year - 1 + i);
+
+              return (
+                <div className="rounded-lg border border-slate-200 overflow-hidden">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <p className="text-sm font-semibold text-slate-900">
+                      Prévia: {importFileName}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {hasMultipleWorkbookSheets && (
+                        <button
+                          type="button"
+                          onClick={handleBackToSheetSelection}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-[#143B63]" />
+                          Alterar abas
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleCancelImport}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={publishingImport || selectedBlocks.length === 0}
+                        onClick={handlePublishImport}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 transition-colors"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {publishingImport
+                          ? 'Salvando...'
+                          : `Importar ${distinctMonthCount} ${
+                              distinctMonthCount === 1 ? 'mês' : 'meses'
+                            } (${totalUniqueRecords})`}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Detected Months / Sheets Selector Strip */}
+                  <div className="border-b border-slate-200 bg-white px-4 py-3 flex flex-wrap gap-2">
+                    {parsedMonths.map((block, idx) => {
+                      const isChecked = selectedImportIndexes.includes(idx);
+                      const isActiveTab = idx === activePreviewIdx;
+                      const blockYears = yearOptions.includes(block.year)
+                        ? yearOptions
+                        : [...yearOptions, block.year].sort((a, b) => a - b);
+
+                      return (
+                        <div
+                          key={block.id}
+                          className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                            isActiveTab
+                              ? 'border-[#143B63] bg-slate-50'
+                              : 'border-slate-200 bg-white hover:bg-slate-50/70'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleImportMonth(idx)}
+                            aria-label={`Incluir ${block.monthLabel} de ${block.year} (${block.sheetName})`}
+                            className="rounded border-slate-300 text-[#143B63] focus:ring-[#143B63]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setActivePreviewIdx(idx)}
+                            className={`font-semibold text-left ${
+                              isChecked ? 'text-slate-900' : 'text-slate-400 line-through'
+                            }`}
+                          >
+                            {block.monthLabel}
+                            {distinctSheetCount > 1 && (
+                              <span className="ml-1 font-normal text-slate-500">
+                                ({block.sheetName})
+                              </span>
+                            )}
+                          </button>
+                          <select
+                            aria-label={`Ano de ${block.monthLabel} (${block.sheetName})`}
+                            value={block.year}
+                            onChange={(e) =>
+                              handleChangeImportMonthYear(idx, Number(e.target.value))
+                            }
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 focus:border-[#143B63] focus:outline-none"
+                          >
+                            {blockYears.map((yr) => (
+                              <option key={yr} value={yr}>
+                                {yr}
+                              </option>
+                            ))}
+                          </select>
+                          <span className="text-[11px] text-slate-500">
+                            · {block.rows.length}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Team / Group Assignment Bar for Active Scale */}
+                  <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5 flex-1 min-w-0">
+                      <label
+                        htmlFor="import-block-group"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                      >
+                        <Users className="h-3.5 w-3.5 text-[#143B63]" />
+                        Equipe / Grupo:
+                      </label>
+                      <input
+                        id="import-block-group"
+                        type="text"
+                        list="admin-team-groups-list"
+                        maxLength={60}
+                        value={blockGroupInputs[activeBlock.id] ?? ''}
+                        onChange={(e) =>
+                          handleChangeBlockGroup(activePreviewIdx, e.target.value)
+                        }
+                        placeholder="Ex.: Sala do transporte (opcional)"
+                        className="w-full sm:max-w-xs rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+                      />
+                    </div>
+                    {parsedMonths.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleApplyGroupToAllBlocks(blockGroupInputs[activeBlock.id] ?? '')
+                        }
+                        className="self-start sm:self-auto rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap"
+                      >
+                        Aplicar grupo a todas ({parsedMonths.length})
+                      </button>
+                    )}
+                  </div>
+
+                  {parseWarnings.length > 0 && (
+                    <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 space-y-1">
+                      {parseWarnings.map((warn, idx) => (
+                        <p key={idx}>• {warn}</p>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-white border-b border-slate-200 text-slate-500">
+                        <tr>
+                          <th className="px-4 py-2 font-semibold">
+                            Colaborador ({activeBlock.monthLabel}/{activeBlock.year})
+                          </th>
+                          <th className="px-4 py-2 font-semibold">Equipe / Grupo</th>
+                          <th className="px-4 py-2 font-semibold text-right">Folgas</th>
+                          <th className="px-4 py-2 font-semibold text-right">Outros</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 bg-white">
+                        {activeBlock.rows.map((row) => (
+                          <tr key={row.docId}>
+                            <td className="px-4 py-2 font-medium text-slate-900">
+                              {row.employeeName}
+                            </td>
+                            <td className="px-4 py-2 text-slate-600">
+                              {row.department || '—'}
+                            </td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                              {row.offCount}
+                            </td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-600">
+                              {row.specialCount}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </section>
+      )}
+
+      {/* TAB 4: Indicators Dashboard */}
+      {activeTab === 'dashboard' && (
+        <div className="space-y-4">
+          {teamOptions.length > 0 && (
+            <div className="flex items-center gap-2">
+              <Filter className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                aria-label="Filtrar indicadores por equipe"
+                value={teamFilter}
+                onChange={(e) => setTeamFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
+              >
+                <option value={TEAM_FILTER_ALL}>
+                  Todas as equipes ({schedules.length})
+                </option>
+                {teamOptions.map((team) => (
+                  <option key={team.name} value={team.name}>
+                    {team.name} ({team.count})
+                  </option>
+                ))}
+                {unassignedCount > 0 && (
+                  <option value={TEAM_FILTER_NONE}>Sem equipe ({unassignedCount})</option>
+                )}
+              </select>
+            </div>
+          )}
+
+          <AdminScheduleDashboard
+            year={year}
+            month={month}
+            monthTitle={monthTitle}
+            schedules={filteredSchedules}
+            draftDaysMap={draftDaysMap}
+            loadingSchedules={loadingSchedules}
+            teamFilterLabel={activeTeamFilterLabel}
+            onSelectEmployeePreview={onSelectEmployeePreview}
+          />
+        </div>
+      )}
+
+      {/* TAB 5: Authorized Supervisors (Super Admin only) */}
+      {activeTab === 'admins' && isMainAdmin && (
+        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+              <Lock className="h-4 w-4 text-[#143B63]" />
+              Encarregados Autorizados
+            </h2>
+          </div>
+
           {admins.length === 0 ? (
-            <div className="px-5 py-5 text-xs text-slate-500">
-              Nenhum encarregado adicional autorizado além da conta principal.
+            <div className="px-5 py-6 text-xs text-slate-500">
+              Nenhum encarregado adicional cadastrado.
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
@@ -2259,6 +2565,25 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
           )}
         </section>
       )}
+
+      {/* Team Rules & Smart Next-Month Schedule Modal */}
+      <TeamRulesAndGeneratorPanel
+        isOpen={showTeamRulesModal}
+        onClose={() => setShowTeamRulesModal(false)}
+        year={year}
+        month={month}
+        monthTitle={monthTitle}
+        schedules={schedules}
+        draftDaysMap={draftDaysMap}
+        loadingSchedules={loadingSchedules}
+        teamOptions={teamOptions}
+        unassignedCount={unassignedCount}
+        activeTeamFilter={teamFilter}
+        uid={user.uid}
+        onSelectMonth={onSelectMonth}
+        onFeedback={setFeedback}
+      />
+
       {/* Edit Employee Modal */}
       {editingEmployee && (
         <div
@@ -2269,17 +2594,12 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
         >
           <div className="w-full max-w-3xl rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-              <div>
-                <h3
-                  id="edit-employee-modal-title"
-                  className="font-display text-base font-bold text-slate-900"
-                >
-                  Editar Funcionário — {monthTitle}
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Atualize os dados cadastrais ou clique nos dias do calendário abaixo para ajustar a escala.
-                </p>
-              </div>
+              <h3
+                id="edit-employee-modal-title"
+                className="font-display text-base font-bold text-slate-900"
+              >
+                Editar Colaborador — {monthTitle}
+              </h3>
               <button
                 type="button"
                 onClick={handleCloseEditEmployee}
@@ -2295,13 +2615,13 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
               className="flex flex-col flex-1 overflow-hidden"
             >
               <div className="p-5 space-y-5 overflow-y-auto">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
                       htmlFor="edit-emp-name"
                       className="block text-xs font-semibold text-slate-700 mb-1"
                     >
-                      Nome do funcionário
+                      Nome do colaborador
                     </label>
                     <input
                       id="edit-emp-name"
@@ -2340,56 +2660,32 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
                     />
                   </div>
-
-                  <div>
-                    <label
-                      htmlFor="edit-emp-shift"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Turno
-                    </label>
-                    <input
-                      id="edit-emp-shift"
-                      type="text"
-                      maxLength={40}
-                      value={editingEmployee.shift}
-                      onChange={(e) =>
-                        setEditingEmployee((prev) =>
-                          prev ? { ...prev, shift: e.target.value } : prev
-                        )
-                      }
-                      placeholder="Ex.: 08:00 - 17:00"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
-                    />
-                  </div>
                 </div>
 
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                       <CalendarDays className="h-3.5 w-3.5 text-[#143B63]" />
-                      Calendário de {monthTitle} (clique no dia para alternar)
+                      Calendário de {monthTitle}
                     </span>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {schedules.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowCopyFromPicker((prev) => !prev);
-                            setCopyFromSearch('');
-                          }}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            showCopyFromPicker
-                              ? 'border-[#143B63] bg-[#143B63] text-white'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#143B63]'
-                          }`}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          Copiar de
-                        </button>
-                      )}
-                    </div>
+                    {schedules.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCopyFromPicker((prev) => !prev);
+                          setCopyFromSearch('');
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          showCopyFromPicker
+                            ? 'border-[#143B63] bg-[#143B63] text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#143B63]'
+                        }`}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Copiar de
+                      </button>
+                    )}
                   </div>
 
                   {/* Copy From Searchable Picker */}
@@ -2397,7 +2693,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-slate-800">
-                          Copiar escala de outro colaborador ({monthTitle})
+                          Copiar escala de outro colaborador
                         </span>
                         <button
                           type="button"
@@ -2419,14 +2715,14 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                           autoFocus
                           value={copyFromSearch}
                           onChange={(e) => setCopyFromSearch(e.target.value)}
-                          placeholder="Pesquisar colaborador por nome ou equipe..."
+                          placeholder="Pesquisar por nome ou equipe..."
                           className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#143B63] focus:outline-none focus:ring-2 focus:ring-[#143B63]/15"
                         />
                       </div>
 
                       {copyFromCandidates.length === 0 ? (
                         <p className="py-2 text-center text-xs text-slate-500">
-                          Nenhum outro colaborador encontrado para "{copyFromSearch}".
+                          Nenhum colaborador encontrado para "{copyFromSearch}".
                         </p>
                       ) : (
                         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white max-h-44 overflow-y-auto">
@@ -2447,9 +2743,9 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                                   <p className="font-semibold text-slate-900 truncate">
                                     {cand.employeeName}
                                   </p>
-                                  {(cand.department || cand.shift) && (
+                                  {cand.department && (
                                     <p className="text-[11px] text-slate-500 truncate">
-                                      {[cand.department, cand.shift].filter(Boolean).join(' · ')}
+                                      {cand.department}
                                     </p>
                                   )}
                                 </div>
@@ -2468,7 +2764,7 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
                       <span className="inline-flex items-center gap-1.5">
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                        Escala copiada de <strong>{copiedFromNotice}</strong>. Ajuste se precisar e clique em Salvar alterações.
+                        Escala copiada de <strong>{copiedFromNotice}</strong>.
                       </span>
                       <button
                         type="button"
@@ -2480,19 +2776,6 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                       </button>
                     </div>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
-                    {SCHEDULE_CODE_CYCLE.map((code) => {
-                      const meta = SCHEDULE_DAY_META[code];
-                      return (
-                        <span key={code} className="inline-flex items-center gap-1">
-                          <span className={`h-2 w-2 rounded-xs ${meta.legendDotClass}`} />
-                          <strong className="font-mono text-slate-900">{code}</strong>
-                          <span>{meta.label}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
 
                   <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
                     <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80 text-center text-xs font-semibold text-slate-600">
@@ -2515,41 +2798,16 @@ export const SupervisorSchedulePanel: React.FC<SupervisorSchedulePanelProps> = (
                         const code: ScheduleDayCode = editingEmployee.days[d.key] || 'T';
                         const meta = SCHEDULE_DAY_META[code];
                         return (
-                          <button
+                          <DayStatusPicker
                             key={d.key}
-                            type="button"
-                            onClick={() => handleToggleEditModalDay(d.key)}
-                            title={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label} — clique para alternar`}
-                            className={`min-h-14 sm:min-h-[4.5rem] p-1.5 sm:p-2 flex flex-col justify-between text-left transition-colors hover:brightness-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#143B63] ${
-                              meta.cellBg
-                            } ${d.isToday ? 'ring-2 ring-inset ring-[#143B63]' : ''}`}
-                          >
-                            <div className="flex items-center justify-between gap-0.5 w-full">
-                              <span
-                                className={`font-mono text-xs font-semibold tabular-nums ${
-                                  d.isToday ? 'text-[#143B63]' : 'text-slate-900'
-                                }`}
-                              >
-                                {d.label}
-                              </span>
-                              {d.isToday && (
-                                <span className="hidden sm:inline text-[10px] font-semibold tracking-wide text-[#143B63]">
-                                  Hoje
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="mt-1.5">
-                              <span
-                                className={`inline-block text-[10px] sm:text-[11px] leading-tight ${meta.badgeClass}`}
-                              >
-                                <span className="sm:hidden">{meta.shortLabel}</span>
-                                <span className="hidden sm:inline">
-                                  {code === 'BH' ? 'BH' : meta.label}
-                                </span>
-                              </span>
-                            </div>
-                          </button>
+                            variant="calendar"
+                            value={code}
+                            dayLabel={d.label}
+                            isToday={d.isToday}
+                            onChange={(nextCode) => handleSetEditModalDay(d.key, nextCode)}
+                            title={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label}`}
+                            ariaLabel={`Dia ${d.label} (${WEEKDAY_HEADERS[d.weekday]}): ${meta.label}`}
+                          />
                         );
                       })}
 

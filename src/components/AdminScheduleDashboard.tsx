@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   CalendarClock,
-  ChevronDown,
-  ChevronUp,
   Download,
   FileText,
   Repeat,
@@ -78,7 +76,6 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
   teamFilterLabel,
   onSelectEmployeePreview,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
   const [streakFilter, setStreakFilter] = useState<'all' | 'holiday'>('all');
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'xlsx' | null>(null);
 
@@ -287,28 +284,10 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
               </button>
             </>
           )}
-
-          <button
-            type="button"
-            onClick={() => setCollapsed((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            {collapsed ? (
-              <>
-                <ChevronDown className="h-3.5 w-3.5" />
-                Expandir painel
-              </>
-            ) : (
-              <>
-                <ChevronUp className="h-3.5 w-3.5" />
-                Recolher
-              </>
-            )}
-          </button>
         </div>
       </div>
 
-      {collapsed ? null : loadingSchedules ? (
+      {loadingSchedules ? (
         <div className="p-5 grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map((idx) => (
             <div
@@ -332,21 +311,13 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             {/* Left: Most Days Off per Employee + Weekday Distribution */}
             <div className="p-5 space-y-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                  <CalendarClock className="h-4 w-4 text-emerald-700" />
-                  Dias com Mais Folgas por Funcionário
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Total de folgas (DS) no mês e os dias da semana em que cada colaborador mais folga.
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <CalendarClock className="h-4 w-4 text-emerald-700" />
+                Folgas por Funcionário
+              </h3>
 
               {/* Compact Team Weekday Bar Chart (Dom..Sáb) */}
               <div className="rounded-lg bg-slate-50/80 border border-slate-200/80 px-3.5 py-3">
-                <p className="text-[11px] font-medium text-slate-500 mb-2">
-                  Distribuição das folgas da equipe por dia da semana
-                </p>
                 <div className="grid grid-cols-7 gap-2 items-end h-16">
                   {dashboardData.teamWeekdayOffTotals.map((count, wd) => {
                     const heightPct =
@@ -446,16 +417,11 @@ export const AdminScheduleDashboard: React.FC<AdminScheduleDashboardProps> = ({
 
             {/* Right: Consecutive Days Off (Folga + Feriado / Folgas seguidas) */}
             <div className="p-5 space-y-4">
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                    <Repeat className="h-4 w-4 text-amber-700" />
-                    Folgas em Sequência (Folga + Feriado)
-                  </h3>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Emendas de 2 ou mais dias seguidos de descanso (DS, FR e BH).
-                  </p>
-                </div>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Repeat className="h-4 w-4 text-amber-700" />
+                  Folgas em Sequência
+                </h3>
 
                 <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 self-start shrink-0">
                   <button

@@ -246,16 +246,10 @@ export const SuperAdminHolidayPanel: React.FC<SuperAdminHolidayPanelProps> = ({
         <div className="p-5 space-y-4">
           {/* Month Day Picker Grid */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <p className="text-xs font-semibold text-slate-700">
-                Selecione o(s) dia(s) de {monthTitle} para ajustar ({schedules.length}{' '}
-                {schedules.length === 1 ? 'colaborador' : 'colaboradores'}):
-              </p>
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
-                <span className="h-2 w-2 rounded-xs bg-amber-500" />
-                Indica dia com feriado já lançado
-              </span>
-            </div>
+            <p className="text-xs font-semibold text-slate-700 mb-2.5">
+              Selecione os dias de {monthTitle} ({schedules.length}{' '}
+              {schedules.length === 1 ? 'colaborador' : 'colaboradores'})
+            </p>
 
             <div className="grid grid-cols-7 sm:grid-cols-11 lg:grid-cols-16 gap-1.5">
               {monthDays.map((d) => {
@@ -304,77 +298,43 @@ export const SuperAdminHolidayPanel: React.FC<SuperAdminHolidayPanelProps> = ({
           </div>
 
           {/* Impact Preview & Actions */}
-          {!previewStats ? (
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-              Clique em um ou mais dias acima para ver quem receberá <strong className="font-mono text-amber-800">FR</strong> e quem permanecerá de <strong className="font-mono text-emerald-700">Folga (F)</strong> antes de confirmar.
-            </div>
-          ) : (
+          {previewStats && (
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-900">
-                  Prévia para{' '}
-                  {sortedSelectedDays.length === 1
-                    ? `dia ${sortedSelectedDays[0].label} (${sortedSelectedDays[0].weekdayShort})`
-                    : `${sortedSelectedDays.length} dias (${sortedSelectedDays
-                        .map((d) => d.label)
-                        .join(', ')})`}
-                </p>
-                <span className="text-[11px] text-slate-500">
-                  Escopo: todos os {schedules.length} colaboradores do mês
-                </span>
-              </div>
+              <p className="text-xs font-semibold text-slate-900">
+                {sortedSelectedDays.length === 1
+                  ? `Dia ${sortedSelectedDays[0].label} (${sortedSelectedDays[0].weekdayShort})`
+                  : `${sortedSelectedDays.length} dias selecionados (${sortedSelectedDays
+                      .map((d) => d.label)
+                      .join(', ')})`}
+              </p>
 
               {/* Impact KPIs */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
-                  <p className="text-[11px] font-medium text-amber-900">
-                    Receberão Feriado (FR)
-                  </p>
+                  <p className="text-[11px] font-medium text-amber-900">Receberão FR</p>
                   <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-800">
                     {previewStats.employeesToApplyCount}
-                  </p>
-                  <p className="text-[10px] text-amber-800/80">
-                    {sortedSelectedDays.length > 1
-                      ? `${previewStats.applyCellChanges} marcações`
-                      : previewStats.employeesToApplyCount === 1
-                        ? 'colaborador'
-                        : 'colaboradores'}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2.5">
-                  <p className="text-[11px] font-medium text-emerald-900">
-                    Folga preservada (DS/F)
-                  </p>
+                  <p className="text-[11px] font-medium text-emerald-900">Folgas mantidas</p>
                   <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-800">
                     {previewStats.preservedOffNames.length}
                   </p>
-                  <p className="text-[10px] text-emerald-800/80">
-                    Folga prevalece sempre
-                  </p>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                  <p className="text-[11px] font-medium text-slate-600">
-                    Já marcados como FR
-                  </p>
+                  <p className="text-[11px] font-medium text-slate-600">Já com FR</p>
                   <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-800">
                     {previewStats.employeesWithHolidayCount}
                   </p>
-                  <p className="text-[10px] text-slate-500">
-                    Sem alteração
-                  </p>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                  <p className="text-[11px] font-medium text-slate-600">
-                    Outros mantidos (FE/A/BH)
-                  </p>
+                  <p className="text-[11px] font-medium text-slate-600">FE / A / BH</p>
                   <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-800">
                     {previewStats.preservedOtherNames.length}
-                  </p>
-                  <p className="text-[10px] text-slate-500">
-                    {preserveOtherSpecialCodes ? 'Protegidos' : 'Serão convertidos'}
                   </p>
                 </div>
               </div>

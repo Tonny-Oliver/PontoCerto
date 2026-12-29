@@ -182,7 +182,7 @@ export async function exportIndividualTimecardsToPdf({
     doc.setTextColor(15, 23, 42);
     doc.text(emp.employeeName.slice(0, 52), marginX + 4.5, headerY + 11.2);
 
-    const subtitle = [emp.department, emp.shift].filter(Boolean).join('  ·  ');
+    const subtitle = emp.department.trim();
     if (subtitle) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.2);

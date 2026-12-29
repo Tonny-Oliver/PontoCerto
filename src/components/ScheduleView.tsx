@@ -213,14 +213,9 @@ export const ScheduleView: React.FC = () => {
     <div className="space-y-6">
       {/* Header & Month Navigation */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 text-balance">
-            Escala do Mês
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Informe seu nome para consultar sua escala e folgas previstas no mês.
-          </p>
-        </div>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 text-balance">
+          Escala do Mês
+        </h1>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           {!isCurrentMonth && (
@@ -347,10 +342,8 @@ export const ScheduleView: React.FC = () => {
                           <p className="text-sm font-semibold text-slate-900 truncate">
                             {emp.employeeName}
                           </p>
-                          {(emp.department || emp.shift) && (
-                            <p className="text-xs text-slate-500 truncate">
-                              {[emp.department, emp.shift].filter(Boolean).join(' · ')}
-                            </p>
+                          {emp.department && (
+                            <p className="text-xs text-slate-500 truncate">{emp.department}</p>
                           )}
                         </div>
                         <span className="text-xs font-semibold text-[#143B63] shrink-0">
@@ -375,11 +368,9 @@ export const ScheduleView: React.FC = () => {
                     <h2 className="mt-0.5 font-display text-lg font-bold text-slate-900 truncate">
                       {selectedSchedule.employeeName}
                     </h2>
-                    {(selectedSchedule.department || selectedSchedule.shift) && (
+                    {selectedSchedule.department && (
                       <p className="mt-0.5 text-xs text-slate-600">
-                        {[selectedSchedule.department, selectedSchedule.shift]
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {selectedSchedule.department}
                       </p>
                     )}
                   </div>
@@ -495,9 +486,6 @@ export const ScheduleView: React.FC = () => {
                       <h3 className="text-sm font-semibold text-slate-900">
                         Folgas e eventos do mês
                       </h3>
-                      <p className="text-xs text-slate-500">
-                        Datas marcadas para {selectedSchedule.employeeName}
-                      </p>
                     </div>
 
                     {calendarData.nonWorkList.length === 0 ? (
